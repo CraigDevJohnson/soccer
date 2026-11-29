@@ -35,6 +35,24 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
+  # The archive worker image pins its two base images by digest
+  # (scripts/boise_collect/Dockerfile.archive).
+  - package-ecosystem: docker
+    directory: /scripts/boise_collect
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    groups:
+      routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+
   - package-ecosystem: opentofu
     directories:
       - /infra

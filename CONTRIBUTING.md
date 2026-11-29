@@ -27,11 +27,11 @@ A bug fix starts with a test that fails without it.
 - Merge with Squash and merge. A merge to `main` that changes what is deployed deploys to dev, and production waits for Craig's approval; a docs-only merge deploys nothing ([docs/operations/deploy.md](docs/operations/deploy.md)).
 - A pull request that changes what the backend does, or how it is deployed, adds a line to [CHANGELOG.md](CHANGELOG.md) under the day's date. Dependency updates are left out.
 - Never commit secrets, state, plans, or tfvars outside `infra/environments/`. The `.gitignore` keeps most of them out.
-- GitHub Actions are pinned to a commit SHA with the version in a comment. Dependabot checks the Actions, the Go modules and the OpenTofu providers weekly and updates the SHA and the comment together. Minor and patch updates merge on their own once the required checks pass (`.github/workflows/dependabot-auto-merge.yml`); major updates, minor updates of a 0.x dependency, and every GitHub Actions update wait for Craig's review.
+- GitHub Actions are pinned to a commit SHA with the version in a comment. Dependabot checks the Actions, the Go modules, the OpenTofu providers and the digest-pinned base images of the archive worker image weekly, and updates an Action's SHA and comment together. Minor and patch updates merge on their own once the required checks pass (`.github/workflows/dependabot-auto-merge.yml`); major updates, minor updates of a 0.x dependency, and every GitHub Actions update wait for Craig's review.
 
 ## Commit messages
 
-Match the history: one short sentence in the imperative that says what changes, written for someone who has not read the code, for example "Keep the event description in the league's Home vs Away order". When the reason is not obvious, the body says why.
+Commit subjects and pull request titles use [Conventional Commits](https://www.conventionalcommits.org/): a type, an optional scope, then one short summary in the imperative that says what changes, written for someone who has not read the code, for example `fix(calendar): keep the event description in the league's Home vs Away order`. The types are `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci` and `chore`. When the reason is not obvious, the body says why.
 
 ## Labels
 
