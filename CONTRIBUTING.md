@@ -31,7 +31,7 @@ A bug fix starts with a test that fails without it.
 
 ## Commit messages
 
-Match the history: one short sentence in the imperative that says what changes, written for someone who has not read the code, for example "Keep the event description in the league's Home vs Away order". When the reason is not obvious, the body says why.
+Commit subjects and pull request titles use [Conventional Commits](https://www.conventionalcommits.org/): a type, an optional scope, then one short summary in the imperative that says what changes, written for someone who has not read the code, for example `fix(calendar): keep the event description in the league's Home vs Away order`. The types are `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci` and `chore`. When the reason is not obvious, the body says why.
 
 ## Labels
 
