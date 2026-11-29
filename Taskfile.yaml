@@ -30,15 +30,19 @@ tasks:
       - go test ./...
 
   collector:test:
-    desc: Test the collector and local explorer offline (run collector:setup first)
+    desc: Test the collector and local explorer with offline fixtures
+    deps: [collector:setup]
     cmds:
       - node --check scripts/boise_collect/web/app.js
       - python3 -m unittest discover -s scripts/boise_collect/tests -v
 
   collector:setup:
     desc: Install the locked Bruno CLI locally; does not collect data
+    dir: scripts/boise_collect/bruno
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json, node_modules/.bin/bru]
     cmds:
-      - npm ci --prefix scripts/boise_collect/bruno --ignore-scripts --no-audit --no-fund
+      - npm ci --ignore-scripts --no-audit --no-fund
 
   collector:install:
     desc: Install a committed collector release and launcher under the user's Application Support directory

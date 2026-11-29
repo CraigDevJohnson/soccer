@@ -95,7 +95,7 @@ The [migration runbook](docs/operations/archive-migration.md) covers portable ge
 
 ## Running it
 
-The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). Run `task collector:setup` before the combined `task ci`.
+The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). The combined `task ci` installs the locked Bruno runtime when needed and tests the collector with local fixtures.
 
 ```sh
 task run          # http://127.0.0.1:8081 (SOCCER_ADDR to change)

@@ -46,3 +46,4 @@ evidence.sha256
 **/evidence/*.json
 **/reports/coverage.json
 **/reports/coverage.md
+/.task/

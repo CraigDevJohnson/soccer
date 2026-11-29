@@ -11,7 +11,7 @@ Guidance for AI coding agents working in this repository.
 
 ## Commands
 
-- `task ci`: gofmt, vet, the Go tests and the offline OpenTofu checks. Needs no credentials; run it before pushing.
+- `task ci`: gofmt, vet, the Go and collector tests, and the offline OpenTofu checks. Needs no credentials; run it before pushing.
 - `task test`, `task fmt`, `task vet`: one step each.
 - `task run`: serve on http://127.0.0.1:8081.
 - `task lambda`: build `dist/soccer.zip`, which CI also builds.
