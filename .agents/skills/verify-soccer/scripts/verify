@@ -1,0 +1,2419 @@
+#!/usr/bin/env python3
+"""verify: launch, drive and tear down a local Let's Plan Soccer backend, and keep the proof.
+
+One run is one backend on a free loopback port, one league stand-in on
+another, a scratch folder in the system temp folder, and an evidence folder,
+.verify/<run id>/, at the root of the checkout. Run it from the root:
+
+    .agents/skills/verify-soccer/scripts/verify launch
+    .agents/skills/verify-soccer/scripts/verify doctor
+    .agents/skills/verify-soccer/scripts/verify request GET /teams/123456 --as team
+    .agents/skills/verify-soccer/scripts/verify expect team --status 200 --json teams.0.name=ROVERS
+    .agents/skills/verify-soccer/scripts/verify cleanup
+
+SKILL.md, one folder up, says when to use each command, and features/ holds
+the recipes. Standard library only.
+"""
+
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlencode
+
+HERE = Path(__file__).resolve().parent
+STANDIN = HERE / "league_standin.py"
+SEED = HERE / "league_seed.json"
+MODULE = "module github.com/CraigDevJohnson/soccer"
+DEFAULT_LINK_BASE = "https://lobby.invalid/soccer/link/"
+RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+STEP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+TEMPLATE = re.compile(r"\{([a-z0-9][a-z0-9-]*)\.([^{}\s]+)\}")
+SWEEP = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+# The backend's routes, as README.md lists them and Router() in
+# internal/api/api.go serves them. A request line in the log carries one of
+# these patterns, or "" when no route answered: an unknown route, or a method
+# the route does not take. A new route goes here in the same change.
+ROUTES = (
+    "/healthz",
+    "/teams",
+    "/teams/{teamID}",
+    "/teams/{teamID}/next",
+    "/divisions",
+    "/divisions/{divisionID}/teams",
+    "/schedule",
+    "/calendar",
+    "/links",
+    "/links/{token}",
+    "/feeds",
+    "/events",
+)
+LEAGUE_ROUTES = (
+    re.compile(r"^/teams/search_teams$"),
+    re.compile(r"^/teams/[0-9]{6}$"),
+    re.compile(r"^/division_seasons/[0-9]{1,12}$"),
+)
+PRINT_LIMIT = 1500
+
+
+class LaunchError(Exception):
+    pass
+
+
+class Missing(Exception):
+    pass
+
+
+def die(message, code=2):
+    print("verify: " + message, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def stamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- the checkout, and where a run keeps its things -------------------------
+
+
+def find_root():
+    for folder in (HERE, *HERE.parents):
+        go_mod = folder / "go.mod"
+        if go_mod.is_file() and (folder / "cmd" / "soccer" / "main.go").is_file():
+            try:
+                if MODULE in go_mod.read_text(encoding="utf-8"):
+                    return folder
+            except OSError:
+                pass
+    die("no soccer checkout above %s" % HERE)
+
+
+def scratch_base(root):
+    """One folder per checkout, so two checkouts never see each other's runs."""
+    key = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:10]
+    return Path(tempfile.gettempdir()).resolve() / ("verify-soccer-" + key)
+
+
+def rel(root, path):
+    try:
+        return str(Path(path).relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+class Run:
+    """A run, found by its evidence folder or by its scratch folder.
+
+    The evidence folder is the same for every shell. The scratch folder is in
+    the system temp folder, which another shell may have elsewhere, so a run's
+    own run.json is asked where it is.
+    """
+
+    def __init__(self, root, run_id):
+        self.root = root
+        self.id = run_id
+        self.evidence = root / ".verify" / run_id
+        recorded = self.recorded()
+        self.scratch = Path((recorded or {}).get("scratch") or scratch_base(root) / run_id)
+        self.state_file = self.scratch / "state.json"
+
+    def recorded(self):
+        try:
+            return json.loads((self.evidence / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    @property
+    def live(self):
+        """Its scratch folder is there, or a process it started still runs."""
+        if self.state_file.is_file():
+            return True
+        state = self.recorded()
+        if state is None or state.get("stopped_at"):
+            return False
+        return any(is_its(pid, marker) for _, pid, marker in processes(self, state))
+
+    def load(self):
+        for path in (self.state_file, self.evidence / "run.json"):
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as err:
+                problem = err
+        die("cannot read the state of run %s: %s" % (self.id, problem))
+
+    def save(self, state):
+        text = json.dumps(state, indent=2) + "\n"
+        if self.scratch.is_dir():
+            pending = self.state_file.with_suffix(".tmp")
+            pending.write_text(text, encoding="utf-8")
+            os.replace(pending, self.state_file)
+        if self.evidence.is_dir():
+            (self.evidence / "run.json").write_text(text, encoding="utf-8")
+
+    def note(self, name, text):
+        with open(self.evidence / name, "a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+def live_runs(root):
+    base = scratch_base(root)
+    names = {p.name for p in base.iterdir() if (p / "state.json").is_file()} if base.is_dir() else set()
+    names.update(run.id for run in recorded_runs(root))
+    runs = [Run(root, name) for name in sorted(names)]
+    return [run for run in runs if run.live]
+
+
+def recorded_runs(root):
+    """Runs that left evidence, newest first."""
+    base = root / ".verify"
+    if not base.is_dir():
+        return []
+    found = [p for p in base.iterdir() if (p / "run.json").is_file()]
+    found.sort(key=lambda p: (p / "run.json").stat().st_mtime, reverse=True)
+    return [Run(root, p.name) for p in found]
+
+
+def pick_run(root, args, need_live=True):
+    run_id = getattr(args, "run", None) or os.environ.get("VERIFY_SOCCER_RUN")
+    if run_id:
+        if not RUN_ID.match(run_id):
+            die("not a run id: %s" % run_id)
+        run = Run(root, run_id)
+        if need_live and not run.live:
+            die("run %s is not live in this checkout; `verify runs` lists the runs" % run_id)
+        if not run.live and not run.evidence.is_dir():
+            die("no run %s in this checkout; `verify runs` lists the runs" % run_id)
+        return run
+    live = live_runs(root)
+    if len(live) == 1:
+        return live[0]
+    if len(live) > 1:
+        die("several runs are live here, so name one with --run: %s" % ", ".join(r.id for r in live))
+    if need_live:
+        die("no run is live in this checkout; start one with `verify launch`")
+    # A stopped run is never picked by itself: a check must not pass on the
+    # evidence of an older run than the one the caller has in mind.
+    recorded = [run.id for run in recorded_runs(root)][:5]
+    if not recorded:
+        die("no run is live in this checkout, and none has left evidence")
+    die(
+        "no run is live in this checkout; name a stopped one with --run. Newest first: %s"
+        % ", ".join(recorded)
+    )
+
+
+# --- small tools --------------------------------------------------------------
+
+
+def wire_headers(port, headers, body):
+    """The request headers exactly as http_call sends them."""
+    sent = [("Host", "127.0.0.1:%d" % port), *(headers or {}).items()]
+    if body is not None:
+        sent.append(("Content-Length", str(len(body))))
+    return sent
+
+
+def http_call(port, method, target, body=None, headers=None, timeout=15.0):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+        for name, value in wire_headers(port, headers, body):
+            conn.putheader(name, value)
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        return resp.status, resp.reason, resp.getheaders(), resp.read()
+    finally:
+        conn.close()
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def port_open(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def size_of(path):
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def read_from(path, offset=0):
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(offset)
+            return handle.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def tail(path, count=8):
+    lines = read_from(path).strip().splitlines()[-count:]
+    return "\n".join("    " + line[:300] for line in lines) or "    (empty)"
+
+
+def json_lines(text):
+    """Each non-empty line as a JSON object, or None where it is not one."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            value = None
+        out.append(value if isinstance(value, dict) else None)
+    return out
+
+
+def header(headers, name):
+    for key, value in headers:
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def wait_for(test, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        if test():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.03)
+
+
+def clean_env(extra=None):
+    """What the servers get from the caller: where to find things, nothing else.
+
+    The proxy is a loopback port that answers nobody. Go's default transport
+    sends every request that is not for loopback through it, so a backend that
+    stops reading LEAGUE_BASE_URL fails here and never reaches the real league.
+    """
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG") if key in os.environ}
+    env.update(dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY"), "http://127.0.0.1:1"), NO_PROXY="127.0.0.1")
+    env.update(extra or {})
+    return env
+
+
+# --- processes: only ever the ones a run started ------------------------------
+
+
+def alive(pid):
+    try:
+        os.waitpid(pid, os.WNOHANG)  # reaps it when it is this process's own child
+    except (ChildProcessError, OSError):
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def command_of(pid):
+    """The command line of a process, "" when there is none, None when ps cannot say."""
+    try:
+        out = subprocess.run(
+            ["ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def processes(run, state):
+    """What a run started: (name, pid, what its command line carries)."""
+    binary = (state.get("build") or {}).get("binary") or str(run.scratch / "soccer")
+    return (
+        ("backend", (state.get("backend") or {}).get("pid"), binary),
+        ("league stand-in", (state.get("league") or {}).get("pid"), "--run-id %s " % run.id),
+    )
+
+
+def is_its(pid, marker):
+    """Is pid alive, and still the process a run started? One that ps cannot name counts as it."""
+    if not pid or not alive(pid):
+        return False
+    command = command_of(pid)
+    return command is None or marker in command
+
+
+def stop_pid(pid, marker, what, vouch=None):
+    """Stop one process this run started, and say what happened.
+
+    The pid is trusted only while its command line still carries marker, which
+    holds the run's own scratch path or run id. Where ps cannot say, vouch()
+    must confirm over HTTP that the process is this run's.
+    """
+    if not pid:
+        return "%s: never started" % what
+    if not alive(pid):
+        return "%s: pid %d was already gone" % (what, pid)
+    command = command_of(pid)
+    if command is None:
+        if vouch is None or not vouch():
+            return "%s: pid %d left alone: ps cannot name it and it does not answer as this run's" % (
+                what,
+                pid,
+            )
+    elif command == "" and not alive(pid):
+        return "%s: pid %d was already gone" % (what, pid)
+    elif marker not in command:
+        return "%s: pid %d is another program now, left alone" % (what, pid)
+    os.kill(pid, signal.SIGTERM)
+    if not wait_for(lambda: not alive(pid), 5):
+        os.kill(pid, signal.SIGKILL)
+        if not wait_for(lambda: not alive(pid), 3):
+            return "%s: pid %d did not stop, even when killed" % (what, pid)
+        return "%s: pid %d killed after it ignored the stop signal" % (what, pid)
+    return "%s: pid %d stopped" % (what, pid)
+
+
+# --- what a run is built from --------------------------------------------------
+
+
+def built_in(root, path):
+    """Is this a file of the binary? A test, and what a test reads or writes, is not."""
+    parts = path.relative_to(root).parts
+    return not path.name.endswith("_test.go") and "testdata" not in parts
+
+
+def fingerprint(root):
+    """A hash of everything the backend is built from."""
+    digest = hashlib.sha256()
+    files = [root / "go.mod", root / "go.sum"]
+    for folder in ("cmd", "internal"):
+        files.extend(sorted(p for p in (root / folder).rglob("*") if p.is_file() and built_in(root, p)))
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"<unreadable>")
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+def git(root, *args):
+    try:
+        out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def build(run, state):
+    binary = run.scratch / "soccer"
+    log = []
+    command = ["go", "build", "-o", str(binary), "./cmd/soccer"]
+    done = None
+    for extra in ([], ["-buildvcs=false"]):
+        attempt = command[:2] + extra + command[2:]
+        try:
+            done = subprocess.run(attempt, cwd=str(run.root), capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            raise LaunchError("go build did not finish in 15 minutes") from None
+        log.append("$ %s\n%s%sexit %d\n" % (" ".join(attempt), done.stdout, done.stderr, done.returncode))
+        # A checkout whose Git state Go cannot read still builds without the stamp.
+        if done.returncode == 0 or "VCS" not in done.stderr:
+            break
+    (run.evidence / "build.log").write_text("".join(log), encoding="utf-8")
+    if done.returncode != 0:
+        ending = "\n".join((done.stdout + done.stderr).strip().splitlines()[-15:])
+        raise LaunchError("go build failed; the checkout does not build as it stands:\n%s" % ending)
+    version = subprocess.run(["go", "version"], capture_output=True, text=True).stdout.strip()
+    state["build"] = {"binary": str(binary), "go": version}
+    run.save(state)
+
+
+def standin_call(port, method, action, params=None):
+    target = "/__standin/" + action
+    if params:
+        target += "?" + urlencode(params)
+    try:
+        status, _, _, data = http_call(port, method, target, timeout=5)
+        return status, json.loads(data)
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, None
+
+
+def start_standin(run, state):
+    port_file = run.scratch / "standin.port"
+    with open(run.evidence / "standin.log", "ab") as log:
+        proc = subprocess.Popen(
+            [
+                sys.executable or "python3",
+                str(STANDIN),
+                "--run-id",
+                run.id,
+                "--seed",
+                str(SEED),
+                "--log",
+                str(run.evidence / "league.log"),
+                "--resolved",
+                str(run.evidence / "seed.json"),
+                "--port-file",
+                str(port_file),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            cwd=str(run.scratch),
+            env=clean_env(),
+            start_new_session=True,
+        )
+    state["league"] = {"pid": proc.pid, "port": None}
+    run.save(state)
+    standin_log = run.evidence / "standin.log"
+    if not wait_for(lambda: port_file.is_file() or proc.poll() is not None, 15):
+        raise LaunchError(
+            "the league stand-in did not report a port within 15 seconds; standin.log ends:\n"
+            + tail(standin_log)
+        )
+    if not port_file.is_file():
+        raise LaunchError("the league stand-in stopped at once; standin.log ends:\n" + tail(standin_log))
+    state["league"]["port"] = int(port_file.read_text(encoding="utf-8"))
+    run.save(state)
+    _, told = standin_call(state["league"]["port"], "GET", "state")
+    if not told or told.get("run_id") != run.id:
+        raise LaunchError("the league stand-in does not answer as this run's")
+
+
+def start_backend(run, state, prefer_port=None):
+    binary = state["build"]["binary"]
+    tried = []
+    for attempt in range(5):
+        port = prefer_port if attempt == 0 and prefer_port else free_port()
+        env = clean_env(
+            {
+                "SOCCER_ADDR": "127.0.0.1:%d" % port,
+                "LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"],
+            }
+        )
+        if state.get("link_base_url"):
+            env["LINK_BASE_URL"] = state["link_base_url"]
+        with open(run.evidence / "backend.log", "ab") as log:
+            proc = subprocess.Popen(
+                [binary],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                cwd=str(run.scratch),
+                env=env,
+                start_new_session=True,
+            )
+        # The name tells this process from the one a restart replaces: a PID can come round again.
+        state["backend"] = {"pid": proc.pid, "port": port, "instance": secrets.token_hex(6)}
+        run.save(state)
+        started_from = size_of(run.evidence / "backend.log")
+        deadline = time.monotonic() + 10
+        answers = 0
+        while time.monotonic() < deadline and proc.poll() is None:
+            ok, why = probe_backend(run, state, wait=0.3)
+            if ok:
+                return
+            answers += 1 if "did not log the probe" in why else 0
+            time.sleep(0.1)
+        # Another process took the port first, or the backend hangs: this one
+        # is ours by its Popen handle, so stop it and try the next port.
+        alive_still = proc.poll() is None
+        if alive_still:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(5)
+        tried.append(port)
+        probes = [
+            line
+            for line in json_lines(read_from(run.evidence / "backend.log", started_from))
+            if line and line.get("msg") == "request"
+        ]
+        if alive_still and answers and probes:
+            # It is up and it does log its requests, so no other port will help.
+            state["backend"] = None
+            run.save(state)
+            raise LaunchError(
+                "the backend answers on port %d, but its request line does not carry the user agent it was sent "
+                "(README.md, Logs), so it cannot be told from another server. One such line:\n    %s"
+                % (port, json.dumps(probes[-1])[:300])
+            )
+    state["backend"] = None
+    run.save(state)
+    raise LaunchError(
+        "the backend did not come up on ports %s; backend.log ends:\n%s"
+        % (tried, tail(run.evidence / "backend.log"))
+    )
+
+
+def probe_backend(run, state, wait=3.0):
+    """Is the server on the run's port this run's backend?
+
+    The probe carries a one-time user agent. The backend logs the user agent of
+    every request, so the port is ours only when the probe shows up in the log
+    that this run's own process writes.
+    """
+    backend = state.get("backend") or {}
+    port = backend.get("port")
+    if not port:
+        return False, "this run has no backend"
+    log = run.evidence / "backend.log"
+    nonce = secrets.token_hex(8)
+    before = size_of(log)
+    try:
+        status, _, _, _ = http_call(
+            port, "GET", "/healthz", headers={"User-Agent": "verify-soccer-doctor/" + nonce}, timeout=5
+        )
+    except (OSError, http.client.HTTPException) as err:
+        return False, "nothing answers on 127.0.0.1:%d (%s)" % (port, err)
+    if status != 204:
+        return False, "GET /healthz on 127.0.0.1:%d answered %d, not 204" % (port, status)
+    if wait_for(lambda: nonce in read_from(log, before), wait):
+        return True, "127.0.0.1:%d is this run's backend: its own log shows the probe" % port
+    return False, (
+        "something answers on 127.0.0.1:%d, but this run's backend did not log the probe: "
+        "the port belongs to another process" % port
+    )
+
+
+def run_doctor(run, state):
+    """Read-only checks. Returns (ok, name, detail) rows."""
+    rows = []
+    backend = state.get("backend") or {}
+    league = state.get("league") or {}
+    build_info = state.get("build") or {}
+    rows.append((True, "state", "run %s, launched %s" % (run.id, state.get("started_at"))))
+
+    pid = backend.get("pid")
+    if not pid or not alive(pid):
+        rows.append((False, "backend", "its process is not running"))
+    else:
+        command = command_of(pid)
+        if command is None:
+            rows.append(
+                (
+                    True,
+                    "backend",
+                    "pid %d is running (ps cannot name it here; the port check stands in)" % pid,
+                )
+            )
+        elif build_info.get("binary", "\0") in command:
+            rows.append((True, "backend", "pid %d runs the binary this run built" % pid))
+        else:
+            rows.append((False, "backend", "pid %d is another program now" % pid))
+
+    ok, why = probe_backend(run, state)
+    rows.append((ok, "port", why))
+
+    now_print = fingerprint(run.root)
+    if now_print == state.get("fingerprint"):
+        rows.append((True, "build", "the binary was built from the sources now on disk (%s)" % now_print))
+    else:
+        rows.append(
+            (
+                False,
+                "build",
+                "go.mod, go.sum, cmd/ or internal/ changed since the build; clean up and launch again",
+            )
+        )
+
+    told = None
+    if league.get("port"):
+        _, told = standin_call(league["port"], "GET", "state")
+    if told and told.get("run_id") == run.id and told.get("pid") == league.get("pid"):
+        detail = "the stand-in on 127.0.0.1:%d is this run's (pid %d)" % (league["port"], league["pid"])
+        told_to = ["fail %s" % p for p in told.get("failing", [])] + [
+            "forget %s" % p for p in told.get("forgotten", [])
+        ]
+        told_to += ["post %s" % g for g in told.get("posted", [])]
+        if told_to:
+            detail += "; it is told to: " + ", ".join(told_to)
+        rows.append((True, "league", detail))
+    else:
+        rows.append((False, "league", "the league stand-in does not answer as this run's"))
+
+    seed = load_seed(run)
+    if seed is None:
+        rows.append((False, "seed", "seed.json is missing from the evidence folder"))
+        return rows
+
+    # One read through the backend must reach this run's stand-in.
+    probe = seed["probe_team"]
+    path = "/teams/" + probe
+    league_log = run.evidence / "league.log"
+    before = size_of(league_log)
+    wired, detail = False, "no answer from the backend"
+    try:
+        nonce = secrets.token_hex(8)
+        backend_log = run.evidence / "backend.log"
+        logged_from = size_of(backend_log)
+        status, _, _, data = http_call(
+            backend.get("port") or 1,
+            "GET",
+            path,
+            headers={"User-Agent": "verify-soccer-doctor/" + nonce},
+            timeout=12,
+        )
+        # Wait for the backend's own line, so it never lands in a later step's record.
+        wait_for(lambda: nonce in read_from(backend_log, logged_from), 2)
+        asked = [
+            line for line in json_lines(read_from(league_log, before)) if line and line.get("path") == path
+        ]
+        if not asked:
+            detail = "GET %s answered %d without asking this run's stand-in" % (path, status)
+        elif told and (path in told.get("failing", []) or path in told.get("forgotten", [])):
+            wired, detail = (
+                True,
+                "GET %s reached the stand-in, which is told not to answer it (%d)" % (path, status),
+            )
+        else:
+            name = next((t["name"] for t in seed["teams"] if t["id"] == probe), "")
+            got = ""
+            try:
+                got = json.loads(data)["teams"][0]["name"]
+            except (ValueError, LookupError, TypeError):
+                pass
+            wired = status == 200 and got == name
+            detail = (
+                "GET %s read %s from the stand-in" % (path, name)
+                if wired
+                else "GET %s answered %d" % (path, status)
+            )
+    except (OSError, http.client.HTTPException) as err:
+        detail = "no answer from the backend (%s)" % err
+    rows.append((wired, "wiring", detail))
+
+    now = datetime.now(timezone.utc)
+    wrong = []
+    for game in seed["games"]:
+        if not game.get("start") or game.get("day") is None:
+            continue
+        start = datetime.fromisoformat(game["start"])
+        if (game["day"] > 0) != (start > now):
+            wrong.append(game["id"])
+    if wrong:
+        rows.append(
+            (False, "seed", "games %s crossed now since launch; clean up and launch again" % ", ".join(wrong))
+        )
+    else:
+        rows.append((True, "seed", "played games are in the past and remaining games in the future"))
+    return rows
+
+
+def show_rows(rows):
+    lines = ["%s %-8s %s" % ("PASS" if ok else "FAIL", name, detail) for ok, name, detail in rows]
+    failed = sum(1 for ok, _, _ in rows if not ok)
+    return lines, failed
+
+
+def do_cleanup(run):
+    """Stop what the run started and remove its scratch folder. Evidence stays.
+
+    Returns what happened, line by line, and whether everything is gone.
+    """
+    lines = []
+    if not run.live and not run.scratch.exists():
+        # Its evidence is closed: say so, and add nothing to it.
+        return ["run %s is not live: nothing to stop" % run.id], True
+    if run.live:
+        state = run.load()
+        backend = state.get("backend") or {}
+        league = state.get("league") or {}
+
+        def standin_vouches():
+            _, told = standin_call(league.get("port") or 1, "GET", "state")
+            return bool(told) and told.get("run_id") == run.id and told.get("pid") == league.get("pid")
+
+        vouches = {
+            "backend": lambda: probe_backend(run, state, wait=1)[0],
+            "league stand-in": standin_vouches,
+        }
+        for what, pid, marker in processes(run, state):
+            lines.append(stop_pid(pid, marker, what, vouch=vouches[what]))
+        for what, port in (("backend", backend.get("port")), ("league stand-in", league.get("port"))):
+            if port and port_open(port):
+                lines.append(
+                    "%s: port %d still answers, from a process this run could not stop or from a new one"
+                    % (what, port)
+                )
+    if run.scratch.exists():
+        shutil.rmtree(run.scratch, ignore_errors=True)
+        lines.append("scratch removed: %s" % run.scratch)
+    try:
+        run.scratch.parent.rmdir()
+    except OSError:
+        pass
+    gone = not any(
+        "left alone" in line or "did not stop" in line or "still answers" in line for line in lines
+    )
+    if run.evidence.is_dir():
+        run.note("cleanup.txt", "%s\n%s\n" % (stamp(), "\n".join(lines)))
+        recorded = run.recorded()
+        if gone and recorded is not None:
+            recorded["stopped_at"] = stamp()
+            (run.evidence / "run.json").write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8")
+        write_summary(run)
+        lines.append("evidence kept: %s" % rel(run.root, run.evidence))
+    if not gone:
+        lines.append("NOT CLEAN: something this run started may still be running; the lines above say what")
+    return lines, gone
+
+
+# --- steps: what was done, and what came back ---------------------------------
+
+
+def load_seed(run):
+    try:
+        return json.loads((run.evidence / "seed.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def step_index(run):
+    return [line for line in json_lines(read_from(run.evidence / "steps.jsonl")) if line]
+
+
+def write_step(run, record, body=None):
+    record["n"] = len(step_index(run)) + 1
+    base = "%02d-%s" % (record["n"], record["name"])
+    steps = run.evidence / "steps"
+    steps.mkdir(parents=True, exist_ok=True)
+    if body is not None:
+        (steps / (base + ".body")).write_bytes(body)
+        record["body_file"] = "steps/%s.body" % base
+    (steps / (base + ".json")).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    (steps / (base + ".txt")).write_text(render_step(record, body), encoding="utf-8")
+    keys = ("n", "name", "kind", "time", "summary")
+    run.note("steps.jsonl", json.dumps({key: record.get(key) for key in keys}) + "\n")
+    return base
+
+
+def load_step(run, entry):
+    base = "%02d-%s" % (entry["n"], entry["name"])
+    record = json.loads((run.evidence / "steps" / (base + ".json")).read_text(encoding="utf-8"))
+    body = b""
+    if record.get("body_file"):
+        body = (run.evidence / record["body_file"]).read_bytes()
+    return record, body
+
+
+def latest_step(run, name):
+    """The newest answer recorded under a name since the recipe began.
+
+    Every recipe begins with `league reset`, so an answer from before the
+    newest one belongs to another recipe, or to another pass of this one. It
+    is no proof of what was done since.
+    """
+    for entry in reversed(step_index(run)):
+        if entry["kind"] == "league" and entry["name"] == "league-reset":
+            break
+        if entry["name"] == name and entry["kind"] == "request":
+            return load_step(run, entry)
+    return None, None
+
+
+def no_answer(run, name):
+    """Why latest_step found nothing."""
+    older = [e for e in step_index(run) if e["name"] == name and e["kind"] == "request"]
+    if older:
+        return "the answer recorded as %r (step %02d of run %s) is from before the newest `league reset`" % (
+            name,
+            older[-1]["n"],
+            run.id,
+        )
+    return "no answer is recorded as %r in run %s" % (name, run.id)
+
+
+def body_text(body):
+    return body.decode("utf-8", "replace")
+
+
+def render_step(record, body):
+    lines = ["step %02d %s   %s" % (record["n"], record["name"], record["time"]), ""]
+    if record["kind"] != "request":
+        lines += [record["summary"], ""]
+        if record.get("detail"):
+            lines += [json.dumps(record["detail"], indent=2), ""]
+        return "\n".join(lines)
+    lines.append("> %s %s HTTP/1.1" % (record["method"], record["target"]))
+    lines += ["> %s: %s" % tuple(pair) for pair in record["request_headers"]]
+    lines.append(">")
+    if record.get("request_body"):
+        lines += ["> " + line for line in record["request_body"].splitlines()]
+    lines.append("")
+    if record.get("error"):
+        lines += ["no answer: " + record["error"], ""]
+        return "\n".join(lines)
+    lines.append("< HTTP/1.1 %d %s" % (record["status"], record["reason"]))
+    lines += ["< %s: %s" % tuple(pair) for pair in record["headers"]]
+    lines.append("<")
+    text = body_text(body or b"")
+    if len(text) > 20000:
+        text = text[:20000] + "\n(cut here; all of it is in %s)" % record.get("body_file")
+    lines += ["< " + line for line in text.splitlines()]
+    lines.append("")
+    if is_calendar(record["headers"]):
+        lines += (
+            ["events in this calendar:"]
+            + ["  " + row for row in event_table(events_of(body_text(body or b"")))]
+            + [""]
+        )
+    lines.append("backend log, the lines this step added:")
+    lines += ["  " + line for line in record["backend_log"]] or ["  (none)"]
+    lines += ["", "league stand-in, the requests this step caused:"]
+    lines += ["  " + line for line in record["league_requests"]] or ["  (none)"]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def dig(value, path):
+    """Follow a dotted path: keys, list indexes, and [field=value] picks."""
+    for part in re.split(r"\.(?![^\[]*\])", path):
+        match = re.match(r"^([^\[\]]*)(?:\[([^=\]]+)=([^\]]*)\])?$", part)
+        if not match:
+            raise Missing("cannot read the path part %r" % part)
+        key, pick_key, pick_value = match.groups()
+        if key != "":
+            if isinstance(value, dict) and key in value:
+                value = value[key]
+            elif isinstance(value, list) and key.isdigit() and int(key) < len(value):
+                value = value[int(key)]
+            else:
+                raise Missing("nothing at %r" % key)
+        if pick_key is not None:
+            if not isinstance(value, list):
+                raise Missing("%r is not a list" % key)
+            for item in value:
+                if isinstance(item, dict) and str(item.get(pick_key)) == pick_value:
+                    value = item
+                    break
+            else:
+                raise Missing("no entry with %s=%s" % (pick_key, pick_value))
+    return value
+
+
+class Templates:
+    """{seed.NAME} is a value of this run's seed; {STEP.PATH} is a value in the
+    JSON answer of the latest step recorded under that name."""
+
+    def __init__(self, run):
+        self.run = run
+        self.seed = None
+
+    def expand(self, text):
+        return TEMPLATE.sub(self.value, text)
+
+    def value(self, match):
+        name, path = match.group(1), match.group(2)
+        if name == "seed":
+            if self.seed is None:
+                self.seed = load_seed(self.run) or {}
+            values = self.seed.get("values", {})
+            if path not in values:
+                die("the seed has no value %r; seed.json in the evidence folder lists them" % path)
+            return str(values[path])
+        record, body = latest_step(self.run, name)
+        if record is None:
+            die("{%s.%s}: %s" % (name, path, no_answer(self.run, name)))
+        try:
+            found = dig(json.loads(body), path)
+        except ValueError:
+            die("{%s.%s}: the answer recorded as %r is not JSON" % (name, path, name))
+        except Missing as err:
+            die("{%s.%s}: %s" % (name, path, err))
+        if isinstance(found, bool):
+            return "true" if found else "false"
+        if isinstance(found, (dict, list)) or found is None:
+            die("{%s.%s} is not a single value" % (name, path))
+        return str(found)
+
+
+# --- calendars ------------------------------------------------------------------
+
+
+def is_calendar(headers):
+    return (header([tuple(pair) for pair in headers], "Content-Type") or "").startswith("text/calendar")
+
+
+def unfold(text):
+    """iCalendar lines as written before folding at 75 octets."""
+    return re.sub(r"\r?\n[ \t]", "", text).replace("\r\n", "\n")
+
+
+def unescape(value):
+    return re.sub(r"\\([\\;,nN])", lambda m: "\n" if m.group(1) in "nN" else m.group(1), value)
+
+
+def events_of(text):
+    events, current, in_alarm = [], None, False
+    for line in unfold(text).split("\n"):
+        if line == "BEGIN:VEVENT":
+            current, in_alarm = {}, False
+        elif line == "END:VEVENT" and current is not None:
+            events.append(current)
+            current = None
+        elif current is None:
+            continue
+        elif line == "BEGIN:VALARM":
+            in_alarm = True
+        elif line == "END:VALARM":
+            in_alarm = False
+        elif not in_alarm and ":" in line:
+            name, _, value = line.partition(":")
+            current.setdefault(name.split(";")[0].upper(), unescape(value))
+    return events
+
+
+def event_table(events):
+    if not events:
+        return ["(no events)"]
+    return [
+        "%-15s %-15s %s  [%s]"
+        % (e.get("DTSTART", ""), e.get("DTEND", ""), e.get("SUMMARY", ""), e.get("UID", ""))
+        for e in events
+    ]
+
+
+def game_events(events, game_id):
+    return [e for e in events if e.get("UID", "").startswith("game-%s@" % game_id)]
+
+
+# --- commands -------------------------------------------------------------------
+
+
+def need_python():
+    if sys.version_info < (3, 11):
+        die("Python 3.11 or newer is needed, as for the rest of this repo")
+
+
+def cmd_launch(args):
+    root = find_root()
+    need_python()
+    if shutil.which("go") is None:
+        die("go is not on PATH, so the backend cannot be built")
+    run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+    if not RUN_ID.match(run_id):
+        die("a run id is letters, digits, dots, dashes and underscores, at most 64 of them")
+    run = Run(root, run_id)
+    if run.scratch.exists() or run.evidence.exists():
+        die("run id %s is already used in this checkout" % run_id)
+    others = live_runs(root)
+    if (
+        git(root, "check-ignore", "-q", ".verify/probe") is None
+        and git(root, "rev-parse", "HEAD") is not None
+    ):
+        print(
+            "warning: Git does not ignore .verify/ here; add /.verify/ to .gitignore so that evidence is never committed"
+        )
+    run.scratch.mkdir(parents=True, mode=0o700)
+    (run.evidence / "steps").mkdir(parents=True)
+    dirty = git(root, "status", "--porcelain", "--", "cmd", "internal", "go.mod", "go.sum")
+    state = {
+        "run_id": run.id,
+        "started_at": stamp(),
+        "root": str(root),
+        "scratch": str(run.scratch),
+        "revision": git(root, "rev-parse", "HEAD"),
+        "uncommitted_sources": [
+            line for line in (dirty or "").splitlines() if built_in(root, root / line.split(None, 1)[1].strip('"'))
+        ],
+        "fingerprint": fingerprint(root),
+        "link_base_url": args.link_base_url,
+        "build": None,
+        "league": None,
+        "backend": None,
+    }
+    run.save(state)
+    print("run %s" % run.id)
+    try:
+        build(run, state)
+        start_standin(run, state)
+        start_backend(run, state)
+        rows = run_doctor(run, state)
+        lines, failed = show_rows(rows)
+        run.note("doctor.txt", "%s (launch)\n%s\n\n" % (stamp(), "\n".join(lines)))
+        if failed:
+            raise LaunchError("the new instance does not pass the doctor:\n%s" % "\n".join(lines))
+    except LaunchError as err:
+        print("launch failed: %s" % err)
+        print("\n".join(do_cleanup(run)[0]))
+        return 1
+    except BaseException:
+        do_cleanup(run)
+        raise
+    revision = (state["revision"] or "unknown")[:12]
+    print(
+        "built    revision %s%s"
+        % (revision, ", with uncommitted source changes" if state["uncommitted_sources"] else "")
+    )
+    print(
+        "league   http://127.0.0.1:%d  stand-in, pid %d" % (state["league"]["port"], state["league"]["pid"])
+    )
+    print("backend  http://127.0.0.1:%d  pid %d" % (state["backend"]["port"], state["backend"]["pid"]))
+    print("evidence %s" % rel(root, run.evidence))
+    for other in others:
+        print(
+            "note     run %s is also live in this checkout; pass --run to say which one you mean" % other.id
+        )
+    print("ready: the doctor passes (%d checks)" % len(rows))
+    return 0
+
+
+def cmd_doctor(args):
+    root = find_root()
+    run = pick_run(root, args)
+    state = run.load()
+    rows = run_doctor(run, state)
+    lines, failed = show_rows(rows)
+    run.note("doctor.txt", "%s\n%s\n\n" % (stamp(), "\n".join(lines)))
+    print("run %s" % run.id)
+    print("\n".join(lines))
+    if failed:
+        print("not worth driving: run cleanup, then launch again")
+        return 1
+    print("worth driving")
+    return 0
+
+
+def cmd_request(args):
+    root = find_root()
+    run = pick_run(root, args)
+    state = run.load()
+    backend = state.get("backend") or {}
+    if not backend.get("port"):
+        die("run %s has no backend; run `verify doctor`" % run.id)
+    if not STEP_NAME.match(args.name):
+        die("--as takes lowercase letters, digits and dashes, at most 40 of them")
+    templates = Templates(run)
+    target = templates.expand(args.path)
+    if not target.startswith("/"):
+        die("the path starts with /")
+    headers = {"User-Agent": templates.expand(args.ua) if args.ua else "verify-soccer/1 (run %s)" % run.id}
+    body = None
+    if args.json is not None:
+        body = templates.expand(args.json).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif args.body_size is not None:
+        # Filler in the shape of a choice, for the size limit of a body.
+        body = b'{"team_ids":["' + b"1" * max(0, args.body_size - 17) + b'"]}'
+        headers["Content-Type"] = "application/json"
+    for item in args.header or []:
+        name, colon, value = item.partition(":")
+        if not colon:
+            die("a header is written 'Name: value'")
+        headers[name.strip()] = templates.expand(value.strip())
+
+    backend_log, league_log = run.evidence / "backend.log", run.evidence / "league.log"
+    before_backend, before_league = size_of(backend_log), size_of(league_log)
+    method = args.method.upper()
+    shown_body = None
+    if body is not None:
+        shown_body = body_text(body)
+        if len(shown_body) > 4000:
+            shown_body = shown_body[:4000] + "\n(cut here; %d bytes were sent)" % len(body)
+    # What is printed and indexed keeps the path as it was written, so a
+    # Session link token shows as {name.token}; the step record has it as sent.
+    written = "%s %s" % (method, args.path)
+    record = {
+        "name": args.name,
+        "kind": "request",
+        "time": stamp(),
+        "method": method,
+        "target": target,
+        "written": written,
+        "request_headers": [list(pair) for pair in wire_headers(backend["port"], headers, body)],
+        "request_body": shown_body,
+        "choice": choice_of(body),
+        "backend": {"pid": backend.get("pid"), "instance": backend.get("instance")},
+    }
+    try:
+        status, reason, resp_headers, data = http_call(
+            backend["port"], method, target, body, headers, args.timeout
+        )
+    except http.client.InvalidURL as err:
+        die("the path cannot be sent as written (%s); percent-encode it as the site would" % err)
+    except (OSError, http.client.HTTPException) as err:
+        record.update(error=str(err), summary="%s -> no answer" % written)
+        base = write_step(run, record)
+        print("step %02d %s: %s -> no answer (%s)" % (record["n"], args.name, written, err))
+        print("run `verify doctor`; recorded in %s" % rel(root, run.evidence / "steps" / (base + ".txt")))
+        return 2
+
+    # The backend writes its request line after the answer is sent.
+    def logged():
+        return any(
+            line and line.get("msg") == "request"
+            for line in json_lines(read_from(backend_log, before_backend))
+        )
+
+    wait_for(logged, 2)
+    record.update(
+        status=status,
+        reason=reason,
+        headers=[list(pair) for pair in resp_headers],
+        backend_log=read_from(backend_log, before_backend).splitlines(),
+        league_requests=read_from(league_log, before_league).splitlines(),
+        summary="%s -> %d" % (written, status),
+    )
+    base = write_step(run, record, data)
+
+    content_type = header(resp_headers, "Content-Type") or "no content type"
+    print(
+        "step %02d %s: %s -> %d %s (%s, %d bytes)"
+        % (record["n"], args.name, written, status, reason, content_type, len(data))
+    )
+    for name in ("Content-Disposition", "Cache-Control"):
+        if header(resp_headers, name):
+            print("%s: %s" % (name, header(resp_headers, name)))
+    text = body_text(data)
+    if is_calendar(resp_headers):
+        if text:
+            print("\n".join(event_table(events_of(text))))
+    elif text:
+        tables = []
+        try:
+            answer = json.loads(text)
+            if isinstance(answer, dict):
+                # A calendar inside a JSON answer prints as its events.
+                for key, value in list(answer.items()):
+                    if isinstance(value, str) and value.startswith("BEGIN:VCALENDAR"):
+                        events = events_of(value)
+                        answer[key] = "(calendar text with %d events, listed below)" % len(events)
+                        tables += ["%s:" % key, *event_table(events)]
+            text = json.dumps(answer, indent=2 if args.full else None, ensure_ascii=False)
+            if isinstance(answer, dict) and isinstance(answer.get("token"), str) and answer["token"]:
+                text = text.replace(answer["token"], "{%s.token}" % args.name)
+        except ValueError:
+            pass
+        if len(text) > PRINT_LIMIT and not args.full:
+            text = text[:PRINT_LIMIT] + " ... (cut here; --full prints all of it, and the body file holds it)"
+        print(text.rstrip("\n"))
+        if tables:
+            print("\n".join(tables))
+    names = token_names(run)
+
+    def shown_value(value):
+        # A token that the backend logged must not reach the terminal either.
+        text = str(value)
+        for token, name in names.items():
+            text = text.replace(token, name)
+        return text[:160]
+
+    for line in json_lines("\n".join(record["backend_log"])):
+        if line:
+            keys = ("method", "route", "status", "team", "division", "err")
+            extra = " ".join("%s=%s" % (key, shown_value(line[key])) for key in keys if key in line)
+            print("backend log: %s %s" % (shown_value(line.get("msg")), extra))
+    asked = [line for line in json_lines("\n".join(record["league_requests"])) if line]
+    if asked:
+        shown = [
+            "%s %s%s %s" % (a["method"], a["path"], "?" + a["query"] if a["query"] else "", a["status"])
+            for a in asked
+        ]
+        print("league asked: " + "; ".join(shown))
+    else:
+        print("league asked: nothing")
+    print("recorded: %s" % rel(root, run.evidence / "steps" / (base + ".txt")))
+    return 0
+
+
+def choice_of(body):
+    """The Team IDs and the game IDs that a request body carries, for the promises check."""
+    try:
+        sent = json.loads(body or b"")
+    except ValueError:
+        sent = None
+    return ids_in(sent)
+
+
+def ids_in(sent):
+    """The same of any choice: a request body's, or a Session link token's."""
+
+    def flat(value):
+        if isinstance(value, list):
+            return [text for item in value for text in flat(item)]
+        return [value] if isinstance(value, str) else []
+
+    if not isinstance(sent, dict):
+        return {"teams": [], "games": []}
+    teams = flat(sent.get("team_ids")) + flat(sent.get("teams")) + flat(sent.get("t"))
+    games = flat(sent.get("excluded")) + flat(sent.get("included")) + flat(sent.get("x")) + flat(sent.get("i"))
+    return {"teams": sorted(set(teams))[:20], "games": sorted(set(games))[:400]}
+
+
+def same(got, want):
+    """Equal in type and in value: false is not 0, and a number is not the same text."""
+    if isinstance(got, bool) or isinstance(want, bool):
+        return got is want
+    if isinstance(got, (int, float)) and isinstance(want, (int, float)):
+        return got == want
+    if type(got) is not type(want):
+        return False
+    if isinstance(got, list):
+        return len(got) == len(want) and all(same(a, b) for a, b in zip(got, want, strict=True))
+    if isinstance(got, dict):
+        return got.keys() == want.keys() and all(same(got[key], want[key]) for key in got)
+    return got == want
+
+
+def split_pair(text, what):
+    """Split NAME=VALUE at the first = that is not inside a [field=value] pick."""
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        elif char == "=" and depth == 0:
+            return text[:index], text[index + 1 :]
+    die("%s is written NAME=VALUE, got %r" % (what, text))
+
+
+def cmd_expect(args):
+    root = find_root()
+    run = pick_run(root, args, need_live=False)
+    templates = Templates(run)
+    results = []
+
+    def check(ok, text):
+        results.append((bool(ok), text))
+
+    record, body = latest_step(run, args.name)
+    if record is None or record.get("error"):
+        if args.control:
+            # A check that fails because nothing was recorded shows nothing.
+            die("%s, so there is nothing to run a control on" % no_answer(run, args.name))
+        why = "it has no answer: " + record["error"] if record else no_answer(run, args.name)
+        check(False, "an answer recorded as %r (%s)" % (args.name, why))
+        return finish_checks(run, "expect %s" % args.name, results)
+
+    headers = [tuple(pair) for pair in record["headers"]]
+    whole = body_text(body)
+    parsed, parse_error = None, None
+    try:
+        parsed = json.loads(whole)
+    except ValueError as err:
+        parse_error = str(err)
+
+    text = whole
+    if args.inside:
+        try:
+            text = dig(parsed, args.inside) if parsed is not None else None
+        except Missing:
+            text = None
+        if not isinstance(text, str):
+            if args.control:
+                die(
+                    "the answer recorded as %r has no text at %s, so a control cannot read it"
+                    % (args.name, args.inside)
+                )
+            check(False, "a text at %s in the answer" % args.inside)
+            return finish_checks(run, "expect %s" % args.name, results)
+    text = unfold(text)
+    events = events_of(text)
+    if args.control:
+        # The same holds for a check with nothing to read: an error, not a failure.
+        of_events = args.game or args.no_game or args.event or args.no_event or args.event_count is not None
+        if parsed is None and (args.json or args.json_len):
+            die("the answer recorded as %r is not JSON, so a control cannot read a value in it" % args.name)
+        if of_events and "BEGIN:VCALENDAR" not in text:
+            die(
+                "the answer recorded as %r holds no calendar, so a control cannot read events in it"
+                % args.name
+            )
+
+    def unreadable(err, path):
+        if args.control:
+            die("the answer recorded as %r has no %s (%s), so a control cannot read it" % (args.name, path, err))
+
+    if args.restarted_since:
+        other, _ = latest_step(run, args.restarted_since)
+        mine = (record.get("backend") or {}).get("instance")
+        if other is None:
+            die(no_answer(run, args.restarted_since))
+        theirs = (other.get("backend") or {}).get("instance")
+        check(
+            mine and theirs and mine != theirs,
+            "the backend that answered is not the one that answered %s (%s and %s)"
+            % (args.restarted_since, mine, theirs),
+        )
+    if args.status is not None:
+        check(record["status"] == args.status, "status is %d (got %d)" % (args.status, record["status"]))
+    for item in args.header or []:
+        name, want = split_pair(templates.expand(item), "--header")
+        got = header(headers, name)
+        check(got == want, "header %s is %r (got %r)" % (name, want, got))
+    for item in args.json or []:
+        path, raw = split_pair(templates.expand(item), "--json")
+        if parsed is None:
+            check(False, "%s is %s (the answer is not JSON: %s)" % (path, raw, parse_error))
+            continue
+        try:
+            want = json.loads(raw)
+        except ValueError:
+            want = raw
+        try:
+            got = dig(parsed, path)
+            # An id is a string in the answers, so 123456 on the command line
+            # also means "123456". Written ="123456" it means the string alone.
+            check(
+                same(got, want) or (isinstance(got, str) and got == raw),
+                "%s is %s (got %s)" % (path, raw, json.dumps(got)),
+            )
+        except Missing as err:
+            unreadable(err, path)
+            check(False, "%s is %s (%s)" % (path, raw, err))
+    for item in args.json_len or []:
+        path, raw = split_pair(templates.expand(item), "--json-len")
+        try:
+            got = dig(parsed, path) if parsed is not None else None
+            size = len(got) if isinstance(got, (list, dict, str)) else None
+            check(size is not None and str(size) == raw, "%s has %s entries (got %s)" % (path, raw, size))
+        except Missing as err:
+            unreadable(err, path)
+            check(False, "%s has %s entries (%s)" % (path, raw, err))
+    for item in args.contains or []:
+        want = templates.expand(item)
+        check(want in text, "contains %r" % want)
+    for item in args.not_contains or []:
+        want = templates.expand(item)
+        check(want not in text, "does not contain %r" % want)
+    for item in args.game or []:
+        game_id, equals, title = templates.expand(item).partition("=")
+        found = game_events(events, game_id)
+        if not equals:
+            check(found, "has game %s" % game_id)
+        else:
+            titles = [e.get("SUMMARY") for e in found]
+            check(title in titles, "has game %s titled %r (got %r)" % (game_id, title, titles))
+    for item in args.no_game or []:
+        game_id = templates.expand(item)
+        found = game_events(events, game_id)
+        check(
+            not found,
+            "has no game %s%s" % (game_id, " (found %r)" % found[0].get("SUMMARY") if found else ""),
+        )
+    for item in args.event or []:
+        want = templates.expand(item)
+        check(any(e.get("SUMMARY") == want for e in events), "has an event titled %r" % want)
+    for item in args.no_event or []:
+        want = templates.expand(item)
+        check(not any(e.get("SUMMARY") == want for e in events), "has no event titled %r" % want)
+    if args.event_count is not None:
+        check(
+            len(events) == args.event_count,
+            "the event count is %d (got %d)" % (args.event_count, len(events)),
+        )
+
+    log_lines = [line for line in json_lines("\n".join(record["backend_log"])) if line]
+    logged = [line.get("msg") for line in log_lines]
+    for want in args.logged or []:
+        check(
+            want in logged,
+            "the backend logged a %s line (it logged: %s)" % (want, ", ".join(logged) or "nothing"),
+        )
+    for want in args.not_logged or []:
+        check(want not in logged, "the backend logged no %s line" % want)
+    for item in args.logged_field or []:
+        left, equals, raw = templates.expand(item).partition("=")
+        msg, dot, field = left.rpartition(".")
+        if not (equals and dot and msg and field):
+            die("--logged-field is written MSG.FIELD=VALUE, got %r" % item)
+        try:
+            want = json.loads(raw)
+        except ValueError:
+            want = raw
+        got = [line[field] for line in log_lines if line.get("msg") == msg and field in line]
+        seen = ", ".join(json.dumps(value) for value in got) or "no %s line with that field" % msg
+        # As with --json, 123456 on the command line also means "123456".
+        check(
+            any(same(value, want) or (isinstance(value, str) and value == raw) for value in got),
+            "the backend logged a %s line whose %s is %s (got %s)" % (msg, field, raw or '""', seen),
+        )
+    asked = [line for line in json_lines("\n".join(record["league_requests"])) if line]
+    asked_paths = [a["path"] for a in asked]
+    for want in args.asked or []:
+        want = templates.expand(want)
+        check(
+            want in asked_paths,
+            "the league was asked %s (it was asked: %s)" % (want, ", ".join(asked_paths) or "nothing"),
+        )
+    for want in args.not_asked or []:
+        want = templates.expand(want)
+        check(want not in asked_paths, "the league was not asked %s" % want)
+    if args.league_requests is not None:
+        check(
+            len(asked) == args.league_requests,
+            "the league was asked %d times (got %d)" % (args.league_requests, len(asked)),
+        )
+
+    if not results:
+        die("expect needs at least one check; `verify expect --help` lists them")
+    title = "expect %s (step %02d, %s)" % (args.name, record["n"], record["summary"])
+    return finish_checks(run, title, results, control=args.control)
+
+
+def token_names(run):
+    """Each Session link token an answer of this run gave, with the {name.token} that stands for it."""
+    names = {}
+    for entry in step_index(run):
+        if entry["kind"] != "request":
+            continue
+        try:
+            answer = json.loads(load_step(run, entry)[1])
+        except (OSError, ValueError):
+            continue
+        if isinstance(answer, dict) and isinstance(answer.get("token"), str) and answer["token"]:
+            names[answer["token"]] = "{%s.token}" % entry["name"]
+    return names
+
+
+def finish_checks(run, title, results, control=False):
+    """Print one block of results, record it while the run is live, and give the exit code.
+
+    A control is the same checks run on an answer made without the user's
+    action. There every check must fail, so a check that passes is the
+    failure: it cannot tell the two answers apart.
+    """
+    failed = sum(1 for ok, _ in results if not ok)
+    passed = len(results) - failed
+    if control:
+        lines = ["control: " + title]
+        lines += ["%s %s" % ("UNEXPECTED PASS" if ok else "EXPECTED FAIL", text) for ok, text in results]
+        lines.append(
+            "%d of %d checks passed: a control takes only checks that fail without the action"
+            % (passed, len(results))
+            if passed
+            else "all %d checks fail, as a control must" % len(results)
+        )
+    else:
+        lines = [title] + ["%s %s" % ("PASS" if ok else "FAIL", text) for ok, text in results]
+        lines.append(
+            "%d of %d checks failed" % (failed, len(results))
+            if failed
+            else "all %d checks pass" % len(results)
+        )
+    # What is printed and logged names a token, as request does; the step files hold it.
+    for token, name in token_names(run).items():
+        lines = [line.replace(token, name) for line in lines]
+    print("\n".join(lines))
+    if not run.live:
+        # A stopped run's proof is closed: a check made later is shown, never added.
+        print("not recorded: run %s has stopped, and its evidence is closed" % run.id)
+    elif run.evidence.is_dir():
+        run.note("checks.log", "%s run %s\n%s\n\n" % (stamp(), run.id, "\n".join(lines)))
+    if control:
+        return 1 if passed else 0
+    return 1 if failed else 0
+
+
+def cmd_events(args):
+    root = find_root()
+    run = pick_run(root, args, need_live=False)
+    record, body = latest_step(run, args.name)
+    if record is None:
+        die(no_answer(run, args.name))
+    text = body_text(body)
+    if args.inside:
+        try:
+            text = dig(json.loads(text), args.inside)
+        except (ValueError, Missing) as err:
+            die("no text at %s in that answer (%s)" % (args.inside, err))
+        if not isinstance(text, str):
+            die("%s in that answer is not a text" % args.inside)
+    print("\n".join(event_table(events_of(text))))
+    return 0
+
+
+def cmd_league(args):
+    root = find_root()
+    run = pick_run(root, args)
+    state = run.load()
+    port = (state.get("league") or {}).get("port")
+    if not port:
+        die("run %s has no league stand-in" % run.id)
+    needs = {"fail": "path", "forget": "path", "post": "game"}
+    params = None
+    if args.action in needs:
+        if not args.value:
+            die("`league %s` takes a %s" % (args.action, needs[args.action]))
+        params = {needs[args.action]: args.value}
+    elif args.value:
+        die("`league %s` takes nothing more" % args.action)
+    status, told = standin_call(port, "GET" if args.action == "state" else "POST", args.action, params)
+    if status is None:
+        die("the league stand-in does not answer; run `verify doctor`")
+    if status != 200:
+        die("the league stand-in refused: %s" % told.get("error"), code=1)
+    if args.action != "state":
+        summary = "league %s%s" % (args.action, " " + args.value if args.value else "")
+        write_step(
+            run,
+            {
+                "name": "league-" + args.action,
+                "kind": "league",
+                "time": stamp(),
+                "summary": summary,
+                "detail": told,
+            },
+        )
+        print(summary)
+    shown = [
+        "%s %s" % (word, ", ".join(told[key]) or "nothing")
+        for word, key in (("fails", "failing"), ("forgets", "forgotten"), ("has posted", "posted"))
+    ]
+    print("league stand-in: " + "; ".join(shown))
+    return 0
+
+
+def cmd_restart(args):
+    root = find_root()
+    run = pick_run(root, args)
+    state = run.load()
+    old = state.get("backend") or {}
+    binary = (state.get("build") or {}).get("binary", "\0")
+    print(stop_pid(old.get("pid"), binary, "backend", vouch=lambda: probe_backend(run, state, wait=1)[0]))
+    try:
+        start_backend(run, state, prefer_port=old.get("port"))
+    except LaunchError as err:
+        print("restart failed: %s" % err)
+        return 1
+    new = state["backend"]
+    summary = "restart: the backend runs again with empty memory, pid %d on 127.0.0.1:%d" % (
+        new["pid"],
+        new["port"],
+    )
+    write_step(
+        run,
+        {
+            "name": "restart",
+            "kind": "restart",
+            "time": stamp(),
+            "summary": summary,
+            "detail": {"before": old, "after": new},
+        },
+    )
+    print(summary)
+    return 0
+
+
+def route_fits(route, path):
+    """Is route the pattern of this path? A {name} part stands for any one part."""
+    pattern, real = route.split("/"), path.split("/")
+    if len(pattern) != len(real):
+        return False
+    return all(p == r or (p.startswith("{") and p.endswith("}")) for p, r in zip(pattern, real, strict=True))
+
+
+def texts_in(value):
+    """Every text and number inside one logged value, as text."""
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from texts_in(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from texts_in(item)
+    elif isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        yield str(value)
+
+
+def unvouched(entry, record):
+    """The fields of one backend log line that could carry what a person sent, as (name, text).
+
+    That is every field but the time and the level. On a request line it
+    also leaves out the fields this helper can vouch for: the msg, a route
+    that is one of ROUTES, the method and the user agent when they are the
+    ones that were sent, and the three counts.
+    """
+    skip = {"time", "level"}
+    if entry.get("msg") == "request":
+        skip.add("msg")
+        if entry.get("route") == "" or entry.get("route") in ROUTES:
+            skip.add("route")
+        if entry.get("method") == record["method"]:
+            skip.add("method")
+        if entry.get("ua") == header([tuple(pair) for pair in record["request_headers"]], "User-Agent"):
+            skip.add("ua")
+        skip.update(name for name in ("status", "bytes", "ms") if type(entry.get(name)) is int)
+    for name, value in entry.items():
+        if name not in skip:
+            for text in texts_in(value):
+                yield name, text
+
+
+def holds_path(text, path):
+    """Does a logged text hold this path, whole? /teams/123 does not hold /teams/12."""
+    forms = {path, unquote(path)}
+    return any(re.search(re.escape(form) + r"(?![\w/.%~-])", text) for form in forms)
+
+
+def decoded(token):
+    """What a Session link token carries, or None. The backend decodes the same."""
+    try:
+        return json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    except ValueError:
+        return None
+
+
+# A part of a Session link token this long is enough to tell it by.
+TOKEN_PART = 12
+
+
+def holds_part(log, token):
+    """Does the log hold the token, or any TOKEN_PART characters of it?"""
+    if len(token) < TOKEN_PART:  # no token the backend made is this short
+        return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(token), log) is not None
+    return any(token[i : i + TOKEN_PART] in log for i in range(len(token) - TOKEN_PART + 1))
+
+
+def holds_choice(text, choice):
+    """Does a logged text hold the choice itself: a game ticked or unticked, or two of its Teams?
+
+    One Team ID alone is in the backend's own lines, such as follow_check_failed.
+    """
+
+    def there(value):
+        return re.search(r"(?<![0-9A-Za-z])%s(?![0-9A-Za-z])" % re.escape(value), text) is not None
+
+    return any(there(game) for game in choice["games"]) or sum(map(there, choice["teams"])) > 1
+
+
+def holds_search(text, typed):
+    """Does a logged text hold what a person searched for, as a word of its own, in any letter case?"""
+    return re.search(r"(?<![^\W_])%s(?![^\W_])" % re.escape(typed), text, re.IGNORECASE) is not None
+
+
+def promise_results(backend_lines, steps, coaches, league_lines):
+    """Check the log promises over one run's records. Returns (key, ok, text) rows.
+
+    backend_lines is the backend log, line by line. steps is each answered
+    request as (record, body). coaches is the seed's coach ids. league_lines
+    is the league log as json_lines gives it.
+    """
+    results = []
+
+    def check(key, ok, text):
+        results.append((key, bool(ok), text))
+
+    unreadable = sum(1 for line in json_lines("\n".join(backend_lines)) if line is None)
+    check(
+        "json",
+        backend_lines and not unreadable,
+        "every backend log line is one JSON object (%d lines, %d are not)" % (len(backend_lines), unreadable),
+    )
+
+    tokens, queries, unlogged, misfits, paths, searches, choices = set(), set(), [], [], [], [], []
+    paths_looked, searches_looked, choices_looked = 0, 0, 0
+    for record, body in steps:
+        where = "step %02d" % record["n"]
+        path, _, query = record["target"].partition("?")
+        if query:
+            queries.add(query)
+        match = re.match(r"^/links/([^/]+)$", path)
+        if match:
+            tokens.add(re.sub(r"\.ics$", "", match.group(1)))
+        try:
+            answer = json.loads(body)
+            if isinstance(answer, dict) and isinstance(answer.get("token"), str):
+                tokens.add(answer["token"])
+        except ValueError:
+            pass
+        logged = [entry for entry in json_lines("\n".join(record["backend_log"])) if entry]
+        lines = [entry for entry in logged if entry.get("msg") == "request"]
+        if len(lines) != 1:
+            unlogged.append("%s has %d request lines" % (where, len(lines)))
+        else:
+            # The route is one of the router's patterns, and the one of this
+            # request. A path with a Team ID or a token in it is never a pattern.
+            route = lines[0].get("route")
+            if route != "" and route not in ROUTES:
+                misfits.append(
+                    "%s: %r is not a route pattern that ROUTES in scripts/verify lists" % (where, route)
+                )
+            elif route == "" and record["status"] not in (404, 405):
+                misfits.append("%s: no route on a request that was answered %d" % (where, record["status"]))
+            elif route != "" and not route_fits(route, path):
+                misfits.append("%s: route %r for %s" % (where, route, path))
+        # The path stays out of every line its request logs. One that is
+        # itself a pattern, such as /teams, has nothing of a person's in it.
+        # The err field is left out: a failed league request names the
+        # league's own path there, and a Team's is the same in both.
+        if path not in ROUTES:
+            paths_looked += 1
+            for entry in logged:
+                held = sorted(
+                    {name for name, text in unvouched(entry, record) if name != "err" and holds_path(text, path)}
+                )
+                line = "its request line" if entry.get("msg") == "request" else "another line it logged"
+                paths += ["%s: the path is in the field %s of %s" % (where, name, line) for name in held]
+        # So does what a person chose, whether a body or a token carried it.
+        choice = ids_in(decoded(re.sub(r"\.ics$", "", match.group(1)))) if match else record.get("choice")
+        if choice and (choice["games"] or len(choice["teams"]) > 1):
+            choices_looked += 1
+            for entry in logged:
+                held = sorted(
+                    {name for name, text in unvouched(entry, record) if name != "err" and holds_choice(text, choice)}
+                )
+                choices += ["%s: the choice is in the field %s" % (where, name) for name in held]
+        # What a person searched for stays out of every line its request
+        # logs. A failure names the step and the field, never the search.
+        try:
+            searched = [text.strip() for text in parse_qs(query, keep_blank_values=True).get("q", [])]
+        except ValueError:
+            searched = []
+        for typed in filter(None, searched):
+            searches_looked += 1
+            for entry in logged:
+                held = sorted({name for name, text in unvouched(entry, record) if holds_search(text, typed)})
+                line = "its request line" if entry.get("msg") == "request" else "another line it logged"
+                searches += ["%s: the search is in the field %s of %s" % (where, name, line) for name in held]
+    check(
+        "lines",
+        steps and not unlogged,
+        "each of the %d requests has one request line in the log%s"
+        % (len(steps), ": " + "; ".join(unlogged) if unlogged else ""),
+    )
+    check(
+        "route",
+        not misfits,
+        "every request line carries the route pattern of its request, one of the router's %d%s"
+        % (len(ROUTES), ": " + "; ".join(misfits) if misfits else ""),
+    )
+    check(
+        "path",
+        not paths,
+        "no line a request logged carries its path (%d paths looked for%s)"
+        % (paths_looked, ": " + "; ".join(paths) if paths else ""),
+    )
+    check(
+        "choice",
+        not choices,
+        "no line a request logged carries the choice it was sent: the games ticked or unticked, or the Teams "
+        "together (%d looked for%s)" % (choices_looked, ": " + "; ".join(choices) if choices else ""),
+    )
+
+    def leaked(values):
+        return sorted(value for value in values if any(value in line for line in backend_lines))
+
+    found = [token for token in tokens if holds_part("\n".join(backend_lines), token)]
+    check(
+        "token",
+        not found,
+        "no Session link token of this run, nor any %d characters of one, is in the backend log "
+        "(%d tokens looked for, %d found)" % (TOKEN_PART, len(tokens), len(found)),
+    )
+    found = leaked(queries)
+    check(
+        "query",
+        not found,
+        "no query string of this run is in the backend log (%d looked for%s)"
+        % (len(queries), ", found: " + ", ".join(found) if found else ""),
+    )
+    check(
+        "search",
+        not searches,
+        "no search of this run is in a line its request logged, in upper or lower case (%d looked for%s)"
+        % (searches_looked, ": " + "; ".join(searches) if searches else ""),
+    )
+
+    def carries_coach(text):
+        return [coach for coach in coaches if re.search(r"(?<![0-9])%s(?![0-9])" % re.escape(coach), text)]
+
+    in_log = sorted({coach for line in backend_lines for coach in carries_coach(line)})
+    check(
+        "coach-log",
+        coaches and not in_log,
+        "no coach id of the seed is in the backend log (%d ids looked for, %d found)"
+        % (len(coaches), len(in_log)),
+    )
+    in_answers = sorted(
+        {"step %02d" % record["n"] for record, body in steps if carries_coach(body_text(body))}
+    )
+    check(
+        "coach-answer",
+        not in_answers,
+        "no coach id of the seed is in any answer (%d answers read%s)"
+        % (len(steps), ", found in " + ", ".join(in_answers) if in_answers else ""),
+    )
+
+    problems = []
+    for line in league_lines:
+        if line is None:
+            problems.append("a line that is not JSON")
+            continue
+        where = "%s %s" % (line.get("method"), line.get("path"))
+        if line.get("method") != "GET":
+            problems.append(where + ": not a GET")
+        if line.get("credentials"):
+            problems.append(where + ": carried a cookie or an Authorization header")
+        if not any(route.match(str(line.get("path"))) for route in LEAGUE_ROUTES):
+            problems.append(where + ": not one of the three reads")
+        if line.get("path") == "/teams/search_teams":
+            name = re.search(r"(?:^|&)name=([^&]*)", str(line.get("query")))
+            if not name or not (name.group(1) == "%25" or name.group(1) in SWEEP):
+                problems.append(where + "?" + str(line.get("query")) + ": not one of the fixed searches")
+    check(
+        "league",
+        league_lines and not problems,
+        "the league got only the backend's fixed, read-only requests, with no credentials (%d requests%s)"
+        % (len(league_lines), ": " + "; ".join(sorted(set(problems))) if problems else ""),
+    )
+    return results
+
+
+def cmd_promises(args):
+    need_python()  # the self-test needs no launch, which is where the version is checked otherwise
+    if args.self_test:
+        return promises_self_test()
+    root = find_root()
+    run = pick_run(root, args, need_live=False)
+    backend_lines = [line for line in read_from(run.evidence / "backend.log").splitlines() if line.strip()]
+    steps = [load_step(run, entry) for entry in step_index(run) if entry["kind"] == "request"]
+    steps = [(record, body) for record, body in steps if not record.get("error")]
+    seed = load_seed(run) or {"teams": []}
+    coaches = sorted({team["coach"] for team in seed["teams"]})
+    league_lines = json_lines(read_from(run.evidence / "league.log"))
+    results = [(ok, text) for _, ok, text in promise_results(backend_lines, steps, coaches, league_lines)]
+    code = finish_checks(run, "promises, over all of run %s" % run.id, results)
+    if run.live:
+        (run.evidence / "promises.txt").write_text(
+            "%s after step %02d\n%s\n"
+            % (
+                stamp(),
+                len(step_index(run)),
+                "\n".join("%s %s" % ("PASS" if ok else "FAIL", text) for ok, text in results),
+            ),
+            encoding="utf-8",
+        )
+    return code
+
+
+def promises_self_test():
+    """Show that the promises check can fail.
+
+    Each control plants one broken promise in an invented log, and the check
+    for that promise must then fail. It needs no run and writes nothing.
+    """
+    agent = "CalendarApp/1.0 (verify-soccer self-test)"
+    choice = {"v": 1, "t": ["123456", "654321"], "x": ["9100004"], "s": 1767225600}
+    token = base64.urlsafe_b64encode(json.dumps(choice).encode("utf-8")).decode("ascii").rstrip("=")
+    coach = "90000001"
+
+    def logged(**fields):
+        return json.dumps({"time": "2026-01-01T00:00:00Z", "level": "INFO", **fields}, separators=(",", ":"))
+
+    def invented():
+        """Five answered requests as the backend logs them, and two league reads."""
+        answered = (
+            ("GET", "/teams/123456", "/teams/{teamID}", 200, b'{"teams":[{"id":"123456"}]}'),
+            ("GET", "/teams?q=over", "/teams", 200, b'{"teams":[]}'),
+            ("POST", "/links", "/links", 201, json.dumps({"token": token}).encode("utf-8")),
+            ("GET", "/links/%s.ics" % token, "/links/{token}", 200, b"BEGIN:VCALENDAR"),
+            ("GET", "/nowhere", "", 404, b'{"code":"not_found"}'),
+        )
+        steps = []
+        for n, (method, target, route, status, body) in enumerate(answered, 1):
+            counts = {"status": status, "bytes": len(body), "ms": 0}
+            line = logged(msg="request", method=method, route=route, **counts, ua=agent)
+            record = {"n": n, "method": method, "target": target, "status": status}
+            if method == "POST":
+                record["choice"] = ids_in({"team_ids": choice["t"], "excluded": choice["x"]})
+            record.update(request_headers=[["User-Agent", agent]], backend_log=[line])
+            steps.append([record, body])
+        league = [
+            {"method": "GET", "path": "/teams/123456", "query": ""},
+            {"method": "GET", "path": "/teams/search_teams", "query": "name=%25&facility_id=4"},
+        ]
+        return steps, league
+
+    def relog(n, **change):
+        """Change fields of the request line of step n."""
+
+        def plant(steps, league):
+            log = steps[n - 1][0]["backend_log"]
+            log[0] = json.dumps({**json.loads(log[0]), **change}, separators=(",", ":"))
+
+        return plant
+
+    def also(n, line):
+        """Add one line to what step n logged."""
+        return lambda steps, league: steps[n - 1][0]["backend_log"].append(line)
+
+    def unlogged(n):
+        return lambda steps, league: steps[n - 1][0]["backend_log"].clear()
+
+    def answered_with(n, body):
+        return lambda steps, league: steps[n - 1].__setitem__(1, body)
+
+    def asked(query):
+        read = {"method": "GET", "path": "/teams/search_teams", "query": query}
+        return lambda steps, league: league.append(read)
+
+    controls = (
+        ("the path in place of the route pattern", "route", relog(1, route="/teams/123456")),
+        ("no route on a request that was answered 200", "route", relog(1, route="")),
+        ("the pattern of another route", "route", relog(1, route="/links/{token}")),
+        ("the path in a field of its own", "path", relog(1, path="/teams/123456")),
+        ("the path in a line of its own", "path", also(1, logged(msg="access", path="/teams/123456"))),
+        ("a Session link token in a field of its own", "token", relog(4, path="/links/%s.ics" % token)),
+        ("the start of a token in a line of its own", "token", also(4, logged(msg="fetch", token=token[:20]))),
+        ("the end of a token in a line of its own", "token", also(4, logged(msg="fetch", token=token[-12:]))),
+        ("the Teams of a link in a line of its own", "choice", also(4, logged(msg="fetch", sel=str(choice["t"])))),
+        ("a game a link unticked in a line of its own", "choice", also(4, logged(msg="fetch", x=choice["x"]))),
+        ("the choice a body carried in a line of its own", "choice", also(3, logged(msg="made", sel=str(choice)))),
+        ("the query string in a field of its own", "query", relog(2, url="/teams?q=over")),
+        ("the search in a field of its own, in another case", "search", relog(2, search="OVER")),
+        ("the search added to the user agent", "search", relog(2, ua=agent + " over")),
+        ("the search in a line of its own", "search", also(2, logged(msg="search", q="over"))),
+        ("a coach id in a line", "coach-log", also(1, logged(msg="coach", id=int(coach)))),
+        ("a coach id in an answer", "coach-answer", answered_with(1, json.dumps({"coach": coach}).encode())),
+        ("a search sent on to the league", "league", asked("name=over&facility_id=4")),
+        ("a request with no line in the log", "lines", unlogged(1)),
+        ("a log line that is not JSON", "json", also(1, "panic: not a JSON line")),
+    )
+
+    def checked(steps, league):
+        lines = [line for record, _ in steps for line in record["backend_log"]]
+        return {key: ok for key, ok, _ in promise_results(lines, steps, [coach], league)}
+
+    print("promises self-test: one broken promise at a time, planted in an invented log")
+    clean = checked(*invented())
+    whole = all(clean.values())
+    print("%s the invented log passes all %d checks as it stands" % ("PASS" if whole else "FAIL", len(clean)))
+    missed = 0 if whole else 1
+    for text, key, plant in controls:
+        steps, league = invented()
+        plant(steps, league)
+        caught = not checked(steps, league)[key]
+        missed += 0 if caught else 1
+        print("%s %s: %s" % ("PASS" if caught else "FAIL", "caught" if caught else "missed", text))
+    if missed:
+        print(
+            "%d of %d lines failed: do not trust the promises check as it stands"
+            % (missed, len(controls) + 1)
+        )
+        return 1
+    print("the promises check fails on each of the %d broken promises" % len(controls))
+    return 0
+
+
+def recorded(run):
+    """Count the results in checks.log, by the command that made them: (command, result) -> number.
+
+    The command is the first word under a block's stamp: "expect", "control"
+    for an expect --control, or "promises". Promises results are no proof of a
+    feature, so nothing that asks for one may count them.
+    """
+    counts = {}
+    command = ""
+    above = ""
+    for line in read_from(run.evidence / "checks.log").splitlines():
+        result = re.match(r"(PASS|FAIL|EXPECTED FAIL|UNEXPECTED PASS) ", line)
+        if above.endswith(" run " + run.id) and not result:
+            command = re.match(r"\w*", line).group(0)
+        elif result:
+            key = (command, result.group(1))
+            counts[key] = counts.get(key, 0) + 1
+        above = line
+    return counts
+
+
+def summarize(run):
+    """What the run left behind. Returns the lines and whether the proof in it is whole."""
+    needed = ["run.json", "seed.json", "backend.log", "league.log", "steps.jsonl"]
+    missing = [name for name in needed if not (run.evidence / name).is_file()]
+    steps = step_index(run)
+    counts = recorded(run)
+
+    def count(command, result):
+        return counts.get((command, result), 0)
+
+    files = sorted(p for p in run.evidence.rglob("*") if p.is_file()) if run.evidence.is_dir() else []
+    lines = [
+        "run %s: %s" % (run.id, "live" if run.live else "stopped"),
+        "evidence folder: %s (%d files, %d bytes)"
+        % (rel(run.root, run.evidence), len(files), sum(p.stat().st_size for p in files)),
+    ]
+    lines += ["  %02d %-22s %s" % (s["n"], s["name"], s["summary"]) for s in steps]
+    lines.append("checks recorded: %d pass, %d fail" % (count("expect", "PASS"), count("expect", "FAIL")))
+    # A control's checks fail on purpose, so they are counted apart.
+    lines.append(
+        "controls recorded: %d fail as expected, %d pass unexpectedly"
+        % (count("control", "EXPECTED FAIL"), count("control", "UNEXPECTED PASS"))
+    )
+    wrong = []
+    if missing:
+        wrong.append("missing: %s" % ", ".join(missing))
+    if not steps:
+        wrong.append("no step was recorded")
+    if not count("expect", "PASS") and not count("expect", "FAIL"):
+        wrong.append("no check was recorded")
+    if not count("control", "EXPECTED FAIL") and not count("control", "UNEXPECTED PASS"):
+        wrong.append("no control was recorded")
+    failures = sum(n for (_, result), n in counts.items() if result == "FAIL")
+    if failures:
+        wrong.append("%d checks failed" % failures)
+    if count("control", "UNEXPECTED PASS"):
+        wrong.append("%d checks of a control passed" % count("control", "UNEXPECTED PASS"))
+    text = read_from(run.evidence / "promises.txt")
+    if not text:
+        lines.append("promises: not run")
+        wrong.append("the promises check was not run")
+    else:
+        failed = re.search(r"^FAIL ", text, re.MULTILINE) is not None
+        ran = re.match(r"\S+ after step (\d+)", text)
+        sent = [s["n"] for s in steps if s["kind"] == "request"]
+        late = [n for n in sent if not ran or n > int(ran.group(1))]
+        state = "a check failed" if failed else "all pass"
+        if late:
+            state += ", but %d requests were sent after it" % len(late)
+            wrong.append("requests were sent after the promises check, from step %02d on" % late[0])
+        lines.append("promises: " + state)
+        if failed:
+            wrong.append("a check of the promises failed")
+    lines.append("proof: " + ("NOT WHOLE: " + "; ".join(wrong) if wrong else "whole"))
+    return lines, not wrong
+
+
+def write_summary(run):
+    lines, _ = summarize(run)
+    (run.evidence / "summary.txt").write_text("%s\n%s\n" % (stamp(), "\n".join(lines)), encoding="utf-8")
+
+
+def cmd_evidence(args):
+    root = find_root()
+    run = pick_run(root, args, need_live=False)
+    if not run.evidence.is_dir():
+        print("run %s has no evidence folder at %s" % (run.id, rel(root, run.evidence)))
+        return 1
+    lines, whole = summarize(run)
+    # Cleanup wrote the summary of a stopped run, and nothing is added after it.
+    if run.live or not (run.evidence / "summary.txt").is_file():
+        write_summary(run)
+    print("\n".join(lines))
+    return 0 if whole else 1
+
+
+def cmd_runs(args):
+    root = find_root()
+    live = live_runs(root)
+    for run in live:
+        state = run.load()
+        parts = []
+        for what in ("backend", "league"):
+            info = state.get(what) or {}
+            if info.get("pid"):
+                parts.append(
+                    "%s 127.0.0.1:%s pid %d %s"
+                    % (what, info.get("port"), info["pid"], "running" if alive(info["pid"]) else "gone")
+                )
+        print("live     %s  %s" % (run.id, "; ".join(parts) or "nothing started"))
+    live_ids = {run.id for run in live}
+    for run in recorded_runs(root):
+        if run.id not in live_ids:
+            print("stopped  %s  evidence %s" % (run.id, rel(root, run.evidence)))
+    if not live:
+        print("no run is live in this checkout")
+    return 0
+
+
+def cmd_cleanup(args):
+    root = find_root()
+    if args.all:
+        runs = live_runs(root)
+        if not runs:
+            print("no run is live in this checkout: nothing to stop")
+            return 0
+    elif not (args.run or os.environ.get("VERIFY_SOCCER_RUN")) and not live_runs(root):
+        print("no run is live in this checkout: nothing to stop")
+        return 0
+    else:
+        runs = [pick_run(root, args, need_live=False)]
+    clean = True
+    for run in runs:
+        print("run %s" % run.id)
+        lines, gone = do_cleanup(run)
+        print("\n".join(lines))
+        clean = clean and gone
+    return 0 if clean else 1
+
+
+def cmd_prune(args):
+    """Remove the evidence of stopped runs. A live run is never touched."""
+    root = find_root()
+    if bool(args.runs) == (args.keep is not None):
+        die("name the stopped runs to remove, or give --keep N to keep only the N newest; not both")
+    live = {run.id for run in live_runs(root)}
+    stopped = [run for run in recorded_runs(root) if run.id not in live]
+    refused = False
+    if args.runs:
+        targets = []
+        for run_id in dict.fromkeys(args.runs):
+            if not RUN_ID.match(run_id):
+                die("not a run id: %s" % run_id)
+            if run_id in live:
+                print("kept     %s  it is live; clean it up first" % run_id)
+                refused = True
+            elif run_id not in {run.id for run in stopped}:
+                print("kept     %s  no stopped run of that name left evidence here" % run_id)
+                refused = True
+            else:
+                targets.append(Run(root, run_id))
+    else:
+        if args.keep < 0:
+            die("--keep takes 0 or more")
+        targets = stopped[args.keep :]
+    removed = 0
+    for run in targets:
+        if run.evidence.is_symlink():
+            print("kept     %s  its evidence folder is a link" % run.id)
+            refused = True
+            continue
+        try:
+            shutil.rmtree(run.evidence)
+        except OSError as err:
+            print("kept     %s  it could not be removed (%s)" % (run.id, err))
+            refused = True
+            continue
+        removed += 1
+        print("removed  %s" % rel(root, run.evidence))
+    print("%d removed; %d left in .verify/, %d of them live" % (removed, len(recorded_runs(root)), len(live)))
+    return 1 if refused else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="verify",
+        description="Launch, drive and tear down a local Let's Plan Soccer backend, and keep the proof.",
+        epilog="Run it from the root of the checkout. SKILL.md next to scripts/ says when to use each command.",
+    )
+    commands = parser.add_subparsers(dest="command", metavar="command")
+    run_help = "the run to act on; default: the only live run of this checkout, or $VERIFY_SOCCER_RUN"
+
+    def add(name, text, takes_run=True):
+        sub = commands.add_parser(name, help=text, description=text)
+        if takes_run:
+            sub.add_argument("--run", metavar="RUN_ID", help=run_help)
+        return sub
+
+    sub = add(
+        "launch",
+        "build the backend, start it and the league stand-in on free ports, wait until usable",
+        False,
+    )
+    sub.add_argument("--run-id", help="name the run yourself; default: the time and four random characters")
+    sub.add_argument(
+        "--link-base-url",
+        default=DEFAULT_LINK_BASE,
+        help="LINK_BASE_URL for the backend; '' leaves it unset (default: %(default)s)",
+    )
+    sub.set_defaults(run_command=cmd_launch)
+
+    sub = add("doctor", "check, without changing anything, that the run's instance is worth driving")
+    sub.set_defaults(run_command=cmd_doctor)
+
+    sub = add("request", "send one request to the backend, as the site does, and record it")
+    sub.add_argument("method", help="GET, HEAD or POST")
+    sub.add_argument(
+        "path",
+        help="path and query, percent-encoded; {name.field} takes a value from an earlier answer, {seed.value} from the seed",
+    )
+    sub.add_argument(
+        "--as",
+        dest="name",
+        default="step",
+        metavar="NAME",
+        help="name this answer for expect, events and {name.field}",
+    )
+    sub.add_argument("--json", metavar="TEXT", help="the body, sent as application/json")
+    sub.add_argument(
+        "--body-size",
+        type=int,
+        metavar="BYTES",
+        help="send a JSON body of this many bytes instead, to reach the size limit",
+    )
+    sub.add_argument(
+        "--header", action="append", metavar="'Name: value'", help="one more request header; may repeat"
+    )
+    sub.add_argument("--ua", metavar="TEXT", help="the User-Agent, such as a calendar app's")
+    sub.add_argument(
+        "--timeout", type=float, default=15.0, help="seconds to wait for the answer (default: %(default)s)"
+    )
+    sub.add_argument(
+        "--full",
+        action="store_true",
+        help="print the whole answer, indented; default: one line, cut at %d characters" % PRINT_LIMIT,
+    )
+    sub.set_defaults(run_command=cmd_request)
+
+    sub = add("expect", "check a recorded answer; exits 1 when a check fails")
+    sub.add_argument("name", help="the name the answer was recorded as")
+    sub.add_argument("--status", type=int, help="the status code")
+    sub.add_argument(
+        "--restarted-since",
+        metavar="NAME",
+        help="another backend process gave this answer than the one recorded as NAME: `restart` came between",
+    )
+    sub.add_argument("--header", action="append", metavar="NAME=VALUE", help="a response header, whole")
+    sub.add_argument(
+        "--json",
+        action="append",
+        metavar="PATH=VALUE",
+        help="a value in the JSON answer: teams.0.name=ROVERS, games[id=9100003].remaining=true",
+    )
+    sub.add_argument(
+        "--json-len",
+        action="append",
+        metavar="PATH=N",
+        help="how many entries a list in the JSON answer holds",
+    )
+    sub.add_argument(
+        "--in",
+        dest="inside",
+        metavar="PATH",
+        help="read the text and calendar checks from this text field of the JSON answer",
+    )
+    sub.add_argument(
+        "--contains",
+        action="append",
+        metavar="TEXT",
+        help="text the answer holds (calendar lines are unfolded first)",
+    )
+    sub.add_argument("--not-contains", action="append", metavar="TEXT", help="text the answer must not hold")
+    sub.add_argument(
+        "--game",
+        action="append",
+        metavar="ID[=TITLE]",
+        help="the calendar has the game with this id, titled so",
+    )
+    sub.add_argument("--no-game", action="append", metavar="ID", help="the calendar does not have this game")
+    sub.add_argument(
+        "--event", action="append", metavar="TITLE", help="the calendar has an event with this title"
+    )
+    sub.add_argument(
+        "--no-event", action="append", metavar="TITLE", help="the calendar has no event with this title"
+    )
+    sub.add_argument("--event-count", type=int, metavar="N", help="how many events the calendar holds")
+    sub.add_argument(
+        "--logged",
+        action="append",
+        metavar="MSG",
+        help="the backend logged a line with this msg during the step",
+    )
+    sub.add_argument(
+        "--not-logged", action="append", metavar="MSG", help="the backend logged no such line during the step"
+    )
+    sub.add_argument(
+        "--logged-field",
+        action="append",
+        metavar="MSG.FIELD=VALUE",
+        help="a field of a line the backend logged during the step: request.ua=CalendarApp/1.0, request.route=/links/{token}",
+    )
+    sub.add_argument(
+        "--asked",
+        action="append",
+        metavar="PATH",
+        help="the backend asked the league for this path during the step",
+    )
+    sub.add_argument(
+        "--not-asked",
+        action="append",
+        metavar="PATH",
+        help="the backend did not ask the league for this path",
+    )
+    sub.add_argument(
+        "--league-requests", type=int, metavar="N", help="how many requests the step sent to the league"
+    )
+    sub.add_argument(
+        "--control",
+        action="store_true",
+        help="the answer was made without the user's action, so every check given must fail: exit 0 when all fail, 1 when one passes",
+    )
+    sub.set_defaults(run_command=cmd_expect)
+
+    sub = add("events", "list the events of a recorded calendar: start, end, title, uid")
+    sub.add_argument("name", help="the name the answer was recorded as")
+    sub.add_argument(
+        "--in", dest="inside", metavar="PATH", help="the calendar is this text field of a JSON answer"
+    )
+    sub.set_defaults(run_command=cmd_events)
+
+    sub = add("league", "change what the league stand-in answers")
+    sub.add_argument(
+        "action",
+        choices=["state", "fail", "forget", "post", "heal", "reset"],
+        help="fail PATH: answer 503; forget PATH: answer the league's own not found; post GAME_ID: list a withheld game; heal: stop failing and forgetting; reset: heal and withhold again; state: show",
+    )
+    sub.add_argument("value", nargs="?", help="the league path, such as /teams/654321, or the game id")
+    sub.set_defaults(run_command=cmd_league)
+
+    sub = add("restart", "stop the run's backend and start the same binary again, with empty memory")
+    sub.set_defaults(run_command=cmd_restart)
+
+    sub = add(
+        "promises",
+        "check the log promises over the whole run: route patterns only, no path, token, choice, search or coach id",
+    )
+    sub.add_argument(
+        "--self-test",
+        action="store_true",
+        help="show that this check can fail: plant one broken promise at a time in an invented log; needs no run",
+    )
+    sub.set_defaults(run_command=cmd_promises)
+
+    sub = add(
+        "evidence",
+        "say what a run left behind; works after cleanup; exits 1 when the proof is not whole, and says why",
+    )
+    sub.set_defaults(run_command=cmd_evidence)
+
+    sub = add("runs", "list the runs of this checkout, live and stopped", False)
+    sub.set_defaults(run_command=cmd_runs)
+
+    sub = add("cleanup", "stop what the run started and remove its scratch folder; the evidence stays")
+    sub.add_argument("--all", action="store_true", help="every live run of this checkout")
+    sub.set_defaults(run_command=cmd_cleanup)
+
+    sub = add("prune", "remove the evidence folders of stopped runs; a live run is never touched", False)
+    sub.add_argument("runs", nargs="*", metavar="RUN_ID", help="the stopped runs whose evidence to remove")
+    sub.add_argument(
+        "--keep",
+        type=int,
+        metavar="N",
+        help="instead of naming runs: remove every stopped run's evidence but the N newest",
+    )
+    sub.set_defaults(run_command=cmd_prune)
+
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 2
+    return args.run_command(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

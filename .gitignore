@@ -47,3 +47,6 @@ evidence.sha256
 **/reports/coverage.json
 **/reports/coverage.md
 /.task/
+
+# Proof kept by the verify-soccer skill (.agents/skills/verify-soccer).
+/.verify/
