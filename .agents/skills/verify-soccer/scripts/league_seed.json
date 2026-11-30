@@ -1,0 +1,47 @@
+{
+  "about": [
+    "The league as the stand-in presents it. Every Team, division, game and coach id here is invented.",
+    "day counts days from the day the stand-in starts, in Mountain time; time is the Boise wall-clock time.",
+    "A game with no time is one the league has not scheduled. A withheld game is listed only after `verify league post <game id>`.",
+    "The Teams are in no order, as the league lists them: what the backend sorts must come out sorted.",
+    "features/README.md lists what each Team is for. Change both together."
+  ],
+  "facility_id": 4,
+  "probe_team": 123456,
+  "divisions": [
+    {"id": 110046, "name": "Coed Over 30 B Sun", "code": "CO30BSun", "season": 173, "game_length": 45, "num_games": 8, "est_start": "1926-09-20", "est_end": "1926-11-15"},
+    {"id": 110047, "name": "Mens Open Tues", "code": "MOTues", "season": 173, "game_length": 45, "num_games": 2, "est_start": "1926-11-10", "est_end": "1926-11-17"},
+    {"id": 120001, "name": "Mens Open Tues", "code": "MOTues", "season": 173, "game_length": 45, "num_games": 8, "est_start": "1926-09-22", "est_end": "1926-11-17", "facility": 7},
+    {"id": 210046, "name": "Coed Over 30 B Sun", "code": "CO30BSun", "season": 174, "game_length": 45, "num_games": 8, "est_start": "1927-01-03", "est_end": "1927-02-28"},
+    {"id": 210047, "name": "Mens Open Tues", "code": "MOTues", "season": 174, "game_length": 45, "num_games": 8, "est_start": "1927-01-05", "est_end": "1927-03-02"},
+    {"id": 210090, "name": "Saturday Cup", "code": "SatCup", "season": 174, "game_length": 35, "num_games": 3, "est_start": "1927-01-09", "est_end": "1927-01-09"}
+  ],
+  "teams": [
+    {"id": 223399, "name": "ROVERS", "division": 210090, "coach": 90000007},
+    {"id": 335790, "name": "NIGHT OWLS", "division": 210047, "coach": 90000005},
+    {"id": 223344, "name": "ROVERS", "division": 210046, "coach": 90000001},
+    {"id": 123456, "name": "ROVERS", "division": 110046, "coach": 90000001},
+    {"id": 654321, "name": "KICKERS", "division": 110046, "coach": 90000002},
+    {"id": 111222, "name": "BANDITS", "division": 110046, "coach": 90000003},
+    {"id": 444555, "name": "QUITTERS", "division": 110046, "coach": 90000008, "dropped": true},
+    {"id": 135790, "name": "OWLS", "division": 110047, "coach": 90000005},
+    {"id": 135791, "name": "HERONS", "division": 110047, "coach": 90000006},
+    {"id": 555666, "name": "VISITORS", "division": 120001, "coach": 90000009, "facility": 7},
+    {"id": 311221, "name": "BANDITS", "division": 210046, "coach": 90000004},
+    {"id": 311222, "name": "BANDITS", "division": 210047, "coach": 90000003},
+    {"id": 335791, "name": "HERONS", "division": 210047, "coach": 90000010}
+  ],
+  "games": [
+    {"id": 9100001, "day": -14, "time": "19:15", "field": 3, "home": 123456, "away": 654321},
+    {"id": 9100002, "day": -7, "time": "20:00", "field": 1, "home": 111222, "away": 123456},
+    {"id": 9100003, "day": 7, "time": "19:15", "field": 3, "home": 654321, "away": 123456},
+    {"id": 9100006, "day": 10, "time": "19:15", "field": 2, "home": 654321, "away": 111222},
+    {"id": 9100004, "day": 14, "time": "18:30", "field": 1, "home": 111222, "away": 123456},
+    {"id": 77, "day": 21, "time": "20:45", "field": "North Court", "home": 123456, "away": 111222},
+    {"id": 9100007, "day": null, "time": null, "field": 2, "home": 123456, "away": 654321},
+    {"id": 9100008, "day": 28, "time": "19:15", "field": 2, "home": 654321, "away": 123456, "withheld": true},
+    {"id": 9200001, "day": -21, "time": "19:15", "field": 4, "home": 135790, "away": 135791},
+    {"id": 9200002, "day": -14, "time": "20:00", "field": 4, "home": 135791, "away": 135790},
+    {"id": 9300001, "day": 42, "time": "19:15", "field": 3, "home": 223344, "away": 311221}
+  ]
+}

@@ -43,3 +43,7 @@ Use the default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-
 ### Domain docs
 
 Use a single-context layout with root `CONTEXT.md` and `docs/adr/`, created when needed; until then the README is the specification. See `docs/agents/domain.md`.
+
+### Verification
+
+After a change to `cmd/` or `internal/`, prove it in the running backend with the `verify-soccer` skill: it starts the server on a free port against a stand-in for the league, sends the requests the site sends, and keeps the proof under `.verify/`. See `.agents/skills/verify-soccer/SKILL.md`.
