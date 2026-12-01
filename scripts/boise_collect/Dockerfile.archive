@@ -8,6 +8,8 @@ ARG ARCHIVE_SOURCE_REVISION
 RUN test "${#ARCHIVE_SOURCE_REVISION}" -eq 40 && test -z "$(printf '%s' "$ARCHIVE_SOURCE_REVISION" | tr -d '0-9a-f')"
 ENV ARCHIVE_SOURCE_REVISION=$ARCHIVE_SOURCE_REVISION
 ENV PYTHONDONTWRITEBYTECODE=1
+# Official Node.js Linux binaries from version 25 onward require libatomic.
+RUN dnf install -y libatomic && dnf clean all
 COPY --from=bruno /usr/local/bin/node /usr/local/bin/node
 COPY --from=bruno /build/node_modules ./scripts/boise_collect/bruno/node_modules
 COPY scripts/boise_collect/bruno/*.bru scripts/boise_collect/bruno/bruno.json ./scripts/boise_collect/bruno/
