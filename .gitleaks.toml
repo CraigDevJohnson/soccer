@@ -1,0 +1,5 @@
+[extend]
+useDefault = true
+
+[allowlist]
+paths = ['''^docs/superpowers/plans/2026-11-04-soccer-archive-migration\.md$''']
