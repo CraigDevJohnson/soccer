@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS bruno
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS bruno
 WORKDIR /build
 COPY scripts/boise_collect/bruno/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
@@ -8,6 +8,8 @@ ARG ARCHIVE_SOURCE_REVISION
 RUN test "${#ARCHIVE_SOURCE_REVISION}" -eq 40 && test -z "$(printf '%s' "$ARCHIVE_SOURCE_REVISION" | tr -d '0-9a-f')"
 ENV ARCHIVE_SOURCE_REVISION=$ARCHIVE_SOURCE_REVISION
 ENV PYTHONDONTWRITEBYTECODE=1
+# Official Node.js Linux binaries from version 25 onward require libatomic.
+RUN dnf install -y libatomic && dnf clean all
 COPY --from=bruno /usr/local/bin/node /usr/local/bin/node
 COPY --from=bruno /build/node_modules ./scripts/boise_collect/bruno/node_modules
 COPY scripts/boise_collect/bruno/*.bru scripts/boise_collect/bruno/bruno.json ./scripts/boise_collect/bruno/
