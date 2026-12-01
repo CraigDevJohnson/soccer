@@ -1,0 +1,4 @@
+rules:
+  self-repository:
+    ignore:
+      - archive-infra.yml
