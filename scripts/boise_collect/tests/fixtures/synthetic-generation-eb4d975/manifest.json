@@ -1,0 +1,138 @@
+{
+  "archive": {
+    "bytes": 8112,
+    "files": 6,
+    "sha256": "ccbbdecc8b39547f0a43e6b1d4441714c8ae2fd91fc822f3d5ee4bb7265a6c98",
+    "unpacked_bytes": 176530
+  },
+  "collector_release": "eb4d97567ec5c85335a53d0e0b3ca6f6b6814dd0",
+  "coverage": {
+    "all_dates_checked": true,
+    "all_dates_evidenced": true,
+    "all_time_complete": false,
+    "dates_with_verified_evidence": 2,
+    "end_day": "2026-11-11",
+    "requested_dates": 2,
+    "retention_boundary": "unresolved",
+    "start_day": "2026-11-10"
+  },
+  "evidence_bytes": 62,
+  "evidence_count": 2,
+  "facility_id": 4,
+  "files": {
+    "collector.sqlite3": {
+      "bytes": 167936,
+      "sha256": "13263b0c0b8d5404cb402a856a69b588945d74b45a034c35199866c67c47d777"
+    },
+    "evidence.sha256": {
+      "bytes": 290,
+      "sha256": "c45c22d961e0bc9d73c3300e6a6f8b4d6fac445da54399e4d6a43f2c16e374c5"
+    },
+    "reports/coverage.json": {
+      "bytes": 3987,
+      "sha256": "d53c7edeea2252210ca485b87fa01e7a33e989c68a6e7e7870e3bf45c408b21e"
+    },
+    "reports/coverage.md": {
+      "bytes": 4255,
+      "sha256": "191b5c34fb23efb7140fb1c81e62f6dd37f3a034bfe8f29ff9d5c8ecdc32c68d"
+    }
+  },
+  "format_version": 1,
+  "generation": "c86675ce35e04b596013cc0d6adbfef661e001acb387930518386dd89f62a4f0",
+  "interval_complete": true,
+  "intervals": [
+    [
+      "2026-11-10",
+      "2026-11-11"
+    ]
+  ],
+  "observed_game_dates": [
+    null,
+    null
+  ],
+  "resource_statuses": [
+    [
+      "catalog",
+      "success",
+      1
+    ],
+    [
+      "day",
+      "success",
+      2
+    ]
+  ],
+  "schema_version": "1",
+  "snapshot_as_of": "2026-11-12T00:00:05+00:00",
+  "source_origin": "https://lps-api-prod.lps-test.com",
+  "tables": {
+    "attempts": {
+      "rows": 3,
+      "sha256": "2c8052523d0f3af27fbae960b395d08c39eee932448af59a11b9daa581f01c23"
+    },
+    "discoveries": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "division_definitions": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "divisions": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "game_observations": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "games": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "intervals": {
+      "rows": 1,
+      "sha256": "78ed767b672589cf23f13244c35594fcc21a28a2d951213b4b8ea184d3ec57c4"
+    },
+    "meta": {
+      "rows": 3,
+      "sha256": "a099bf821eadc08df95b78742d0ab402ec9d7721cd3053f4d4b405307d8ec7b2"
+    },
+    "player_leaders": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "refresh_gap_acknowledgments": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "refresh_job_resources": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "refresh_jobs": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "resources": {
+      "rows": 3,
+      "sha256": "dbcda0f16006d235d76861d564296fbe33022d796c5a1e27053959aa20ae2fa9"
+    },
+    "seasons": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "snapshots": {
+      "rows": 3,
+      "sha256": "c97acb5255989d54be2e268a70b308ed2e07f8ef86af85336ea9d65e60b9acd5"
+    },
+    "standings": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "teams": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}
