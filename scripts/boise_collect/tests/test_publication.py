@@ -19,6 +19,21 @@ from scripts.boise_collect.report import write_report
 from scripts.boise_collect.store import Store
 
 
+class PreviousGenerationTests(unittest.TestCase):
+    def test_verify_and_restore_frozen_generation_preserves_report_bytes(self):
+        fixture = Path(__file__).with_name("fixtures") / "synthetic-generation-eb4d975"
+        manifest = fixture / "manifest.json"
+        receipt = verify_generation(manifest)
+        self.assertEqual(receipt["generation"], "c86675ce35e04b596013cc0d6adbfef661e001acb387930518386dd89f62a4f0")
+        with TemporaryDirectory() as temp:
+            restored = Path(temp) / "restored"
+            self.assertEqual(restore_generation(manifest, restored), receipt)
+            with tarfile.open(fixture / "archive.tar.gz", "r:gz") as original:
+                for name in ("reports/coverage.json", "reports/coverage.md"):
+                    with self.subTest(name=name), original.extractfile(name) as report:
+                        self.assertEqual((restored / name).read_bytes(), report.read())
+
+
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -137,6 +152,29 @@ class PublicationTests(unittest.TestCase):
             db.execute("update snapshots set evidence_path=?, evidence_sha256=?", (name, sha))
             db.commit()
         with self.assertRaisesRegex(ValueError, "retention"):
+            self.export()
+
+    def test_matching_hash_still_requires_an_evidence_document(self):
+        raw = b"[]"
+        digest = hashlib.sha256(raw).hexdigest()
+        name = f"evidence/{digest}.json"
+        (self.source / name).write_bytes(raw)
+        with contextlib.closing(sqlite3.connect(self.source / "collector.sqlite3")) as db:
+            db.execute("update snapshots set evidence_path=?, evidence_sha256=?", (name, digest))
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "invalid_document"):
+            self.export()
+
+    def test_shared_evidence_must_match_each_snapshot_source(self):
+        with contextlib.closing(Store(self.source, ORIGIN)) as store:
+            store.queue_catalog()
+            attempt = store.start_attempt("catalog", "upcoming", 4)
+            store.succeed(attempt, parse_response("catalog", "upcoming", []), "b" * 64, 5)
+            with store.conn:
+                store.conn.execute("""UPDATE snapshots SET (evidence_path, evidence_sha256) =
+                    (SELECT evidence_path, evidence_sha256 FROM snapshots WHERE kind='catalog') WHERE kind='day'""")
+        # The same bytes pass the catalog retention check, then fail the day check.
+        with self.assertRaisesRegex(ValueError, "data: expected an object"):
             self.export()
 
     def test_tampered_archive_blocks_restore_and_repeat_publication(self):

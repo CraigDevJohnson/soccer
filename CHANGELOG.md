@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-01
+
+- Share snapshot evidence checks across the Boise explorer, coverage report and archive publisher. Explorer Coverage distinguishes failed checks from oversized files and shows the dated archive-wide verdict.
+
 ## 2026-11-25
 
 - Add the Boise collector, verified archive import and private AWS refresh worker. Collection and the daily schedule start disabled.

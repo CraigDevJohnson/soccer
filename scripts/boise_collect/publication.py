@@ -20,6 +20,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 from .collector import ORIGIN
+from .evidence import VerifiedEvidence, verify_evidence
 from .model import parse_response
 from .report import _markdown, build_report
 from .store import SCHEMA_VERSION, _REFRESH_SCHEMA, _SCHEMA
@@ -193,15 +194,12 @@ def _inventory(root, *, write_index=False):
     last_name = None
     for name, digest, kind, key in refs:
         if name != last_name:
-            file = _regular(root / name)
             # The wire body limit is 8 MiB; JSON escaping can expand one byte to six.
-            if file.stat().st_size > 64 * 1024**2:
-                raise ValueError("snapshot evidence exceeds collector limits")
-            data = file.read_bytes()
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError("snapshot evidence checksum mismatch")
-            document = json.loads(data)
-            evidence_bytes += len(data)
+            result = verify_evidence(root, name, digest, max_bytes=64 * 1024**2)
+            if not isinstance(result, VerifiedEvidence):
+                raise ValueError(f"snapshot evidence failed verification: {result}")
+            document = result.document
+            evidence_bytes += result.byte_count
             index_lines.append(f"{digest}  {name}\n")
             last_name = name
         # The collector stores the catalog's rows in a facility-stamped wrapper.

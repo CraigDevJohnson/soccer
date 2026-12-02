@@ -10,6 +10,22 @@ Player names and game appearances are unavailable. Player browsing uses source I
 
 The Query view offers bounded read-only SQL, example queries and a schema reference. Coverage exposes rejected dates, unavailable divisions, report freshness and reconciliation limitations.
 
+For snapshot evidence, count the last successful snapshot for each source (kind and key) at explorer reload. A failed refresh leaves the previous success in scope. A source that has never succeeded appears under collection gaps. Show separate totals for **Failed verification** and **Unchecked by the explorer**. Let the reader expand either total to see the snapshot ID, source, and reason for each entry.
+
+Alongside those totals, show the saved coverage report’s generation date and archive-wide evidence result. That check covers every snapshot recorded when the report ran, including snapshots superseded by a later success.
+
+Keep the explorer totals visible in every report state. For a stale report, show its date and verdict labeled **Historical result**. For a missing report, show **No saved coverage report**. For an unreadable report, show **The saved coverage report could not be read**. Browsing and reloading use the saved report. To generate a fresh archive-wide result, run the collector’s report command explicitly.
+
+## Shared snapshot evidence checks
+
+Include the explorer, the coverage report and archive publication in the first change. All three use the same module to check the evidence path, the recorded SHA-256 and the top-level JSON object. Publication keeps its 64 MiB file limit and checks the permitted fields for each source kind and key, even when multiple sources reference the same file.
+
+Each caller supplies its read limit. The verifier returns the decoded JSON object and the number of bytes read on success, or a specific reason such as a missing file, a checksum mismatch, an invalid document or an exceeded read limit. Each caller decides how to handle that result.
+
+The explorer keeps its 16 MiB read limit. When it skips an oversized file, omit metadata derived from that file and keep independently stored records visible. The coverage report keeps its existing read policy.
+
+Keep the saved `coverage.json` and `coverage.md` formats compatible with existing archive generations. The new totals and expandable details belong in the explorer. Before changing the writer or verifier, export a small synthetic generation with the current writer. Use that frozen generation as a fixture and require the updated code to verify and restore it with its original reports intact.
+
 ## Visual direction
 
 Use a clear match-log layout with a restrained navy/teal palette: paper #f3f7fa, white #ffffff, ink #18303b, slate #526773, teal #16736b and amber #95580f. A condensed system display face provides scorebook character; system sans body and monospace identifiers support dense readable tables. The year strip is the signature interaction, connecting sessions to the archive's actual time span. Use responsive tables/cards, visible focus, text labels and reduced-motion support. No external fonts, images or remote dependencies are needed.
