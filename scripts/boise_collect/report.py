@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
-import hashlib
 import json
 from pathlib import Path
 import sqlite3
 import time
+
+from .evidence import verify_evidence
 
 
 _CAVEATS = [
@@ -61,39 +62,14 @@ def _year(game: dict) -> str:
 def _check_evidence(root: Path, snapshots: list[dict]) -> tuple[dict, dict[int, dict]]:
     issues = []
     documents = {}
-    root = root.resolve()
     for snapshot in snapshots:
         relative = snapshot["evidence_path"]
-        issue = {"snapshot_id": snapshot["id"], "kind": snapshot["kind"], "key": snapshot["key"], "path": relative}
-        expected_hash = snapshot["evidence_sha256"]
-        expected_path = f"evidence/{expected_hash}.json"
-        if relative != expected_path:
-            issues.append({**issue, "problem": "unexpected_evidence_path"})
-            continue
-        path = root / relative
-        if not path.resolve().is_relative_to(root / "evidence") or path.is_symlink():
-            issues.append({**issue, "problem": "unsafe_evidence_path"})
-            continue
-        try:
-            raw = path.read_bytes()
-        except FileNotFoundError:
-            issues.append({**issue, "problem": "missing_file"})
-            continue
-        except OSError:
-            issues.append({**issue, "problem": "unreadable_file"})
-            continue
-        if hashlib.sha256(raw).hexdigest() != expected_hash:
-            issues.append({**issue, "problem": "hash_mismatch"})
-            continue
-        try:
-            document = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            issues.append({**issue, "problem": "invalid_json"})
-            continue
-        if not isinstance(document, dict):
-            issues.append({**issue, "problem": "invalid_document"})
-            continue
-        documents[snapshot["id"]] = document
+        result = verify_evidence(root, relative, snapshot["evidence_sha256"])
+        if isinstance(result, str):
+            issues.append({"snapshot_id": snapshot["id"], "kind": snapshot["kind"],
+                           "key": snapshot["key"], "path": relative, "problem": result})
+        else:
+            documents[snapshot["id"]] = result.document
     return {
         "snapshots_checked": len(snapshots),
         "verified_snapshots": len(documents),

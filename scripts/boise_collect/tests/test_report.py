@@ -353,6 +353,23 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["inventory"]["unique_games"], 1)
         self.assertFalse(report["division_audits"][0]["evidence_verified"])
 
+    def test_archived_snapshots_remain_in_the_integrity_check_after_refresh(self):
+        self.discover()
+        self.succeed("day", "2010-10-01", Parsed(evidence={"data": {}}))
+        older = self.store.conn.execute("SELECT min(id) FROM snapshots").fetchone()[0]
+        digest = "short"
+        relative = f"evidence/{digest}.json"
+        with self.store.conn:
+            self.store.conn.execute("UPDATE snapshots SET evidence_path=?,evidence_sha256=? WHERE id=?",
+                                    (relative, digest, older))
+        report = self.report()
+        self.assertEqual(report["evidence"], {
+            "snapshots_checked": 2, "verified_snapshots": 1, "complete": False,
+            "issues": [{"snapshot_id": older, "kind": "day", "key": "2010-10-01",
+                        "path": relative, "problem": "unexpected_evidence_path"}],
+        })
+        self.assertTrue(report["coverage"]["all_dates_evidenced"])
+
     def test_cross_era_inventory_uses_game_dates_not_bad_season_labels(self):
         self.discover("10", "11")
         self.succeed("division", "10", division())

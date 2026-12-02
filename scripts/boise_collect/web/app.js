@@ -221,11 +221,16 @@ function exportRows(items, name) {
   const keys = [...new Set(rows.flatMap(row => Object.keys(row)))];
   csvDownload(keys, rows.map(row => keys.map(key => row[key])), name);
 }
+function dataTable(columns, items) {
+  const header = E("tr", {}, columns.map(c => E("th", { scope: "col", class: c.numeric ? "numeric" : "" }, c.title)));
+  const rows = items.map(row => E("tr", {}, columns.map(c =>
+    E("td", { class: c.numeric ? "numeric" : "" }, c.render ? c.render(row) : text(row[c.key])))));
+  return E("div", { class: "table-wrap" }, E("table", {}, E("thead", {}, header), E("tbody", {}, rows)));
+}
 function grid(columns, items, { caption = "", result = null, onPage = null, exportName = null, emptyTitle = "No matching records", emptyText = "Try a different search or clear the filters." } = {}) {
-  const table = E("table", {}, E("thead", {}, E("tr", {}, columns.map(c => E("th", { scope: "col", class: c.numeric ? "numeric" : "" }, c.title)))), E("tbody", {}, items.map(row => E("tr", {}, columns.map(c => E("td", { class: c.numeric ? "numeric" : "" }, c.render ? c.render(row) : text(row[c.key])))))));
   const panel = E("div", { class: "table-panel" });
   panel.append(E("div", { class: "table-caption" }, E("strong", {}, caption || counted(result?.total ?? items.length, "record")), exportName ? E("button", { class: "button button-small", type: "button", disabled: !items.length, onClick: () => exportRows(items, exportName) }, "Export displayed rows") : E("span", { class: "record-count" }, fmt(items.length) + " shown")));
-  if (items.length) panel.append(E("div", { class: "table-wrap" }, table));
+  if (items.length) panel.append(dataTable(columns, items));
   else panel.append(E("div", { class: "empty" }, E("h3", {}, emptyTitle), E("p", {}, emptyText)));
   if (result && onPage) {
     const offset = Number(result.offset || 0), limit = Number(result.limit || pageSize), total = Number(result.total || 0);
@@ -414,6 +419,48 @@ async function queryView() {
   return [heading("Query the archive", "Read-only SQL for questions that go beyond the filters."), notice("Queries cannot change the archive or attach other databases. Results and execution time are bounded. Player totals represent supplied leaderboard entries only."), E("div", { class: "query-layout" }, E("div", { class: "query-main" }, textarea, E("div", { class: "query-tools" }, runButton, E("span", { class: "query-help" }, "⌘ / Ctrl + Enter to run · Up to 500 rows")), resultNode), aside)];
 }
 
+const evidenceReasons = {
+  unexpected_evidence_path: "File reference does not match the recorded checksum",
+  unsafe_evidence_path: "File is outside the evidence directory or is not a regular file",
+  missing_file: "Evidence file is missing",
+  unreadable_file: "Evidence file could not be read",
+  hash_mismatch: "Checksum does not match the snapshot",
+  invalid_json: "File could not be decoded as JSON",
+  invalid_document: "JSON document is not an object",
+  size_limit_exceeded: "File exceeds the explorer’s 16 MiB read limit",
+};
+
+function evidenceDetails(label, entries) {
+  const details = E("details", { class: "source-details" },
+    E("summary", {}, label + " (" + fmt(entries.length) + ")"));
+  details.addEventListener("toggle", () => {
+    if (!details.open || details.childElementCount > 1) return;
+    details.append(entries.length ? dataTable([
+      { title: "Snapshot ID", key: "snapshot_id", numeric: true },
+      { title: "Source", render: sourceLabel },
+      { title: "Reason", render: row => evidenceReasons[row.reason] || row.reason },
+    ], entries) : E("p", {}, "No snapshots in this group."));
+  });
+  return details;
+}
+
+function evidencePanels(evidence, report) {
+  const latest = E("section", { class: "info-panel" }, E("h2", {}, "Latest snapshot per source"),
+    evidenceDetails("Failed verification", evidence.failed),
+    evidenceDetails("Unchecked by the explorer", evidence.unchecked));
+  const saved = E("section", { class: "info-panel" }, E("h2", {}, "Archive-wide evidence"));
+  if (report.status === "missing") {
+    saved.append(E("p", {}, "No saved coverage report"));
+  } else if (report.status === "unreadable") {
+    saved.append(E("p", {}, "The saved coverage report could not be read"));
+  } else {
+    if (report.status === "stale") saved.append(pill("Historical result", "warn"));
+    saved.append(E("p", {}, report.evidence_complete ? "All snapshot evidence verified." : "Evidence verification was incomplete."),
+      E("p", { class: "small-print" }, "Report generated ", E("time", { datetime: report.generated_at }, fetchedLabel(report.generated_at))));
+  }
+  return E("div", { class: "columns" }, latest, saved);
+}
+
 async function coverageView() {
   const data = await api("coverage");
   const coverage = data.coverage || data;
@@ -425,8 +472,7 @@ async function coverageView() {
   const invalid = gaps.filter(row => row.kind === "day").length || state.overview?.coverage?.invalid_dates || 0;
   const nodes = [heading("Coverage & source quality", "See what was collected, what could not be validated, and what remains uncertain."), notice("The backfill attempted the declared dates. Available records do not establish all-time completeness or an authoritative start of retention.", true), statRow([[fmt(validated) + " / " + fmt(requested), "Validated dates"], [fmt(invalid), "Invalid day responses"], [fmt(failed), "Unavailable divisions"], [fmt(data.scoring_discrepancies ?? data.discrepancy_count ?? state.overview?.coverage?.scoring_discrepancies), "Metric discrepancies"]])];
   if (data.source_changed) nodes.push(notice("The archive changed after this view was loaded. Use Reload archive to read the newer snapshots."));
-  if (data.report_fresh === false) nodes.push(notice("The saved coverage report predates the loaded archive. Request states come from the loaded records; detailed source-quality metrics need a new coverage report.", true));
-  if (data.metadata_evidence_issues > 0) nodes.push(notice("Metadata evidence could not be fully verified (" + counted(data.metadata_evidence_issues, "issue") + "). Treat missing attributes as unknown and review the source warnings.", true));
+  nodes.push(evidencePanels(data.snapshot_evidence, data.archive_report));
   const statusPanel = collectionStatus(data);
   if (statusPanel) nodes.push(statusPanel);
   const yearPanel = E("div", { class: "info-panel" }, E("h2", {}, "Date coverage by year"), yearly.map(row => {
@@ -434,7 +480,7 @@ async function coverageView() {
     const total = row.requested_dates ?? row.requested ?? 0;
     return E("div", { class: "coverage-year" }, E("strong", { class: "mono" }, row.year), E("progress", { class: "coverage-bar", value: valid, max: total || 1, "aria-label": `${row.year}: ${valid} of ${total} dates validated` }), E("span", { class: "number" }, fmt(valid) + " / " + fmt(total)));
   }));
-  const quality = E("div", { class: "info-panel" }, E("h2", {}, "How to read this archive"), E("ul", { class: "plain-list" }, E("li", {}, "Invalid responses stay visible as gaps; unknown records are not empty games."), E("li", {}, "Some games are recovered through division records even when a daily response is invalid."), E("li", {}, "Published standings and score-derived comparisons can disagree. Neither is silently rewritten."), E("li", {}, "Division expansion includes some games after the discovery interval."), E("li", {}, "Player names, complete rosters and individual match appearances are unavailable."), E("li", {}, "Team registrations with matching names are not automatically merged.")), E("p", { class: "small-print" }, "Evidence integrity: " + ((data.evidence?.complete ?? coverage.evidence_complete ?? state.overview?.coverage?.evidence_complete) ? "verified by the saved coverage report" : "see saved report for details")));
+  const quality = E("div", { class: "info-panel" }, E("h2", {}, "How to read this archive"), E("ul", { class: "plain-list" }, E("li", {}, "Invalid responses stay visible as gaps; unknown records are not empty games."), E("li", {}, "Some games are recovered through division records even when a daily response is invalid."), E("li", {}, "Published standings and score-derived comparisons can disagree. Neither is silently rewritten."), E("li", {}, "Division expansion includes some games after the discovery interval."), E("li", {}, "Player names, complete rosters and individual match appearances are unavailable."), E("li", {}, "Team registrations with matching names are not automatically merged.")));
   nodes.push(E("div", { class: "columns" }, yearPanel, quality));
   nodes.push(section("Unresolved source records", grid([{ title: "Source", render: sourceLabel }, { title: "State", render: r => pill(r.status, "warn") }, { title: "HTTP", key: "http_status", numeric: true }, { title: "Reason", render: r => r.last_error === "invalid_source_response" ? "Source response could not be validated" : r.last_error === "http_500" ? "Upstream server error" : text(r.last_error) }, { title: "Attempts", key: "attempts", numeric: true }], gaps, { exportName: "coverage-gaps", emptyText: "No unresolved request records were reported." })));
   return nodes;

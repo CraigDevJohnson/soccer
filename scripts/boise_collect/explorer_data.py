@@ -8,12 +8,14 @@ from copy import deepcopy
 from datetime import date, datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
 import threading
 import time
 
+from .evidence import decode_archive_json
 from .explorer_metadata import (
     DEFINITION_FIELDS, DIVISION_FIELDS, SESSION_FIELDS, TEAM_FIELDS,
     load_metadata, metadata_for, source, timing_summaries,
@@ -81,6 +83,42 @@ def _player_summary(ident, entries):
     return player
 
 
+def _read_report(path):
+    """Read the saved report and check the fields the explorer uses."""
+    try:
+        with path.open("rb") as stream:
+            report = decode_archive_json(stream.read())
+            modified = os.fstat(stream.fileno()).st_mtime_ns
+        if not isinstance(report, dict):
+            raise ValueError
+        # A historical verdict also needs a date and the two archive counts.
+        generated = datetime.fromisoformat(report["generated_at"].replace("Z", "+00:00"))
+        inventory = report["inventory"]
+        if (generated.tzinfo is None or type(inventory["snapshots"]) is not int
+                or type(report["ledger"]["resource_count"]) is not int
+                or type(report["evidence"]["complete"]) is not bool):
+            raise ValueError
+        labels = inventory.get("by_division", [])
+        if not isinstance(labels, list) or any(
+                not isinstance(row.get("division_id"), str) or
+                (row.get("name") is not None and not isinstance(row["name"], str)) for row in labels):
+            raise ValueError
+        discrepancies = report.get("discrepancies", [])
+        if not isinstance(discrepancies, list) or any(not isinstance(row.get("metric"), str) for row in discrepancies):
+            raise ValueError
+        years = report.get("coverage", {}).get("by_year", [])
+        if (not isinstance(years, list) or any(not isinstance(row, dict) for row in years)
+                or not isinstance(report.get("source_conflicts", []), list)
+                or not isinstance(report.get("discovery_coverage", {}), dict)
+                or not isinstance(report.get("caveats", []), list)):
+            raise ValueError
+    except FileNotFoundError:
+        return {}, 0, "missing"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return {}, 0, "unreadable"
+    return report, modified, None
+
+
 class Archive:
     """Cache one coherent browse snapshot; SQL queries always use fresh connections."""
 
@@ -118,14 +156,7 @@ class Archive:
     def _load(self):
         loaded_at = _now()
         source_stamp = self._source_stamp()
-        report = {}
-        report_mtime = 0
-        try:
-            report_path = self.root / "reports" / "coverage.json"
-            report = json.loads(report_path.read_text())
-            report_mtime = report_path.stat().st_mtime_ns
-        except (OSError, ValueError):
-            pass
+        report, report_mtime, report_issue = _read_report(self.root / "reports" / "coverage.json")
         labels = {row["division_id"]: row for row in report.get("inventory", {}).get("by_division", [])}
         items = {kind: {} for kind in KINDS}
         sessions, divisions, teams, players, games = (items[kind] for kind in ("sessions", "divisions", "teams", "players", "games"))
@@ -156,11 +187,8 @@ class Archive:
                 records["definitions"][row["id"]] = {**json.loads(row["data_json"]), "snapshot_id": row["snapshot_id"]}
             for row in db.execute("SELECT id,name,season_id,season_number,snapshot_id,data_json FROM divisions"):
                 records["divisions"][row["id"]] = {**json.loads(row["data_json"]), "snapshot_id": row["snapshot_id"]}
-                label = labels.get(row["id"], {})
-                if label.get("snapshot_id") != row["snapshot_id"]:
-                    label = {}
                 divisions[row["id"]] = {
-                    "id": row["id"], "name": label.get("name") or row["name"] or f"Division {row['id']}",
+                    "id": row["id"], "name": row["name"] or f"Division {row['id']}",
                     "session_id": row["season_id"], "session_number": row["season_number"],
                     "details_available": resources.get(("division", row["id"]), {}).get("last_success_snapshot_id") is not None,
                 }
@@ -209,7 +237,7 @@ class Archive:
             ):
                 entry = dict(row)
                 team, division = teams.get(row["team_id"], {}), divisions.get(row["division_id"], {})
-                entry.update(team_name=team.get("name"), division_name=division.get("name"),
+                entry.update(team_name=team.get("name"),
                              session_id=division.get("session_id"), session_number=division.get("session_number"))
                 leaders.append(entry)
             for row in db.execute(
@@ -233,8 +261,9 @@ class Archive:
                                    "skipped": statuses.get("skipped", 0), "total": sum(statuses.values())}
 
         # Evidence files are checked after releasing the SQLite read transaction.
-        saved, saved_sources, snapshot_info, metadata_issues, catalog_counts = load_metadata(
+        saved, saved_sources, snapshot_info, snapshot_evidence, catalog_counts = load_metadata(
             self.root, snapshot_rows, {row["last_success_snapshot_id"] for row in resources.values()})
+        excluded_snapshots = {issue["snapshot_id"] for group in snapshot_evidence.values() for issue in group}
         fields = {"sessions": set(SESSION_FIELDS.values()),
                   "definitions": set(DEFINITION_FIELDS.values()),
                   "divisions": set(DIVISION_FIELDS.values()) | {"definition_id", "scoring_rules", "fees", "fees_active", "individual_fee_active"},
@@ -245,6 +274,11 @@ class Archive:
                 item.update(metadata_for(kind, ident, record, record.get("snapshot_id"),
                                          saved, saved_sources, snapshot_info, fields[kind]))
                 if kind == "divisions":
+                    label = labels.get(ident, {})
+                    if (label.get("name") and label.get("snapshot_id") is not None
+                            and label["snapshot_id"] == record.get("snapshot_id")
+                            and label["snapshot_id"] not in excluded_snapshots):
+                        item["name"] = label["name"]
                     definition_id = record.get("definition_id")
                     definition = records["definitions"].get(definition_id, {})
                     extra = metadata_for("definitions", definition_id, definition, definition.get("snapshot_id"),
@@ -253,6 +287,8 @@ class Archive:
                     item["metadata_sources"].update(extra["metadata_sources"])
                     if not item["name"] or item["name"] == f"Division {ident}":
                         item["name"] = definition.get("name") or item["name"]
+        for entry in leaders:
+            entry["division_name"] = divisions.get(entry["division_id"], {}).get("name")
         for ident, team in teams.items():
             team["division_name"] = divisions.get(team["division_id"], {}).get("name") or team["division_name"]
         for ident, game in games.items():
@@ -323,6 +359,10 @@ class Archive:
         freshness["refresh_job"] = refresh_job
         coverage = {
             **summary, "report_fresh": report_fresh, "report_generated_at": report.get("generated_at"),
+            "archive_report": {"status": report_issue or ("current" if report_fresh else "stale"),
+                               "generated_at": report.get("generated_at"),
+                               "evidence_complete": report.get("evidence", {}).get("complete")},
+            "snapshot_evidence": snapshot_evidence,
             "all_time_complete": False, "retention_boundary": "unresolved",
             "resource_gaps": [{key: row[key] for key in gap_fields} for row in resources.values() if row["status"] != "success"],
             "yearly_dates": report.get("coverage", {}).get("by_year", []) if report_fresh else [],
@@ -332,7 +372,7 @@ class Archive:
             "source_conflicts": len(report.get("source_conflicts", [])) if report_fresh else None,
             "discrepancy_categories": dict(Counter(row["metric"] for row in report.get("discrepancies", []))) if report_fresh else {},
             "caveats": report.get("caveats", []),
-            "catalog": catalog, "freshness": freshness, "metadata_evidence_issues": len(metadata_issues),
+            "catalog": catalog, "freshness": freshness, "metadata_evidence_issues": len(excluded_snapshots),
         }
         counts = {"games": len(games), "teams": len(teams), "players": len(players),
                   "sessions": len(sessions), "divisions": len(divisions)}

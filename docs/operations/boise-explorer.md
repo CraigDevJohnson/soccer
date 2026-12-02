@@ -80,8 +80,15 @@ Coverage. Raw source dates are never corrected by adding a century.
 Browse views use a coherent in-memory snapshot. **Reload archive** refreshes that
 snapshot without collecting data. SQL queries use a fresh read-only connection.
 After a new collection, reload the explorer to align browsing with the updated
-database. If the saved coverage report predates the archive, detailed report
-metrics are labeled unavailable until the collector report is regenerated.
+database. Coverage checks the last successful snapshot for each source on reload.
+Expand **Failed verification** or **Unchecked by the explorer** to see the snapshot
+ID, source and reason. Files above the explorer's 16 MiB limit appear as unchecked.
+Independently stored records remain available.
+
+The archive-wide verdict alongside those totals comes from the dated, saved
+coverage report. Coverage labels a stale verdict **Historical result** and
+distinguishes a missing report from an unreadable one. To check all historical
+snapshots again, explicitly regenerate the report with the collector.
 
 ## Develop and install
 

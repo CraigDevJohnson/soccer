@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -92,6 +93,144 @@ class ExplorerDataTests(unittest.TestCase):
     def hashes(self):
         return {str(path.relative_to(self.root)): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in [self.root / "collector.sqlite3", *sorted((self.root / "evidence").glob("*.json"))]}
+
+    def replace_evidence(self, snapshot, raw):
+        digest = hashlib.sha256(raw).hexdigest()
+        relative = f"evidence/{digest}.json"
+        (self.root / relative).write_bytes(raw)
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db, db:
+            db.execute("UPDATE snapshots SET evidence_path=?,evidence_sha256=? WHERE id=?",
+                       (relative, digest, snapshot))
+
+    def test_top_level_array_cannot_supply_snapshot_metadata(self):
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db:
+            snapshot = db.execute("SELECT last_success_snapshot_id FROM resources "
+                                  "WHERE kind='division' AND key='11'").fetchone()[0]
+        self.replace_evidence(snapshot, b'[{"UTeamID":31,"Dropped":true}]')
+        self.archive.reload()
+        self.assertNotIn("dropped", self.archive.detail("teams", "31")["item"]["metadata"])
+        coverage = self.archive.coverage()
+        self.assertEqual(coverage["snapshot_evidence"], {
+            "failed": [{"snapshot_id": snapshot, "kind": "division", "key": "11", "reason": "invalid_document"}],
+            "unchecked": [],
+        })
+        self.assertEqual(coverage["metadata_evidence_issues"], 1)
+        self.assertEqual(self.archive.detail("games", "101")["item"]["home_score"], 2)
+
+    def test_deep_evidence_metadata_respects_the_decoder_and_document_order(self):
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db:
+            snapshot = db.execute("SELECT last_success_snapshot_id FROM resources "
+                                  "WHERE kind='division' AND key='11'").fetchone()[0]
+        depth = sys.getrecursionlimit() + 10
+        first = b'{"UTeamID":31,"div_code":"first"}'
+        deep = b'{"nest":' * depth + b'{"UTeamID":31,"Dropped":true,"div_code":"deep"}' + b'}' * depth
+        last = b'{"UTeamID":31,"div_code":"last"}'
+        raw = b'{"first":' + first + b',"items":[' + deep + b',' + last + b']}'
+        self.replace_evidence(snapshot, raw)
+        self.archive.reload()
+        issues = self.archive.coverage()["snapshot_evidence"]
+        metadata = self.archive.detail("teams", "31")["item"]["metadata"]
+        try:
+            json.loads(raw)
+        except RecursionError:
+            # Some supported Python versions enforce their recursion limit in the decoder.
+            self.assertEqual([issue["reason"] for issue in issues["failed"]], ["invalid_json"])
+            self.assertNotIn("div_code", metadata)
+            self.assertNotIn("dropped", metadata)
+        else:
+            self.assertEqual(issues, {"failed": [], "unchecked": []})
+            self.assertIs(metadata["dropped"], True)
+            self.assertEqual(metadata["div_code"], "last")
+
+    def test_read_limit_and_failures_apply_to_the_last_success_per_source(self):
+        with closing(Store(self.root, "http://127.0.0.1:12345")) as store:
+            store.requeue("division", "11")
+            attempt = store.start_attempt("division", "11", 300)
+            store.fail(attempt, "failed", 503, "http_503", None, None, 301)
+            previous, latest = store.conn.execute(
+                "SELECT id,evidence_path FROM snapshots WHERE kind='division' AND key='11' ORDER BY id")
+            day = store.conn.execute("SELECT id,evidence_path FROM snapshots WHERE kind='day'").fetchone()
+        (self.root / previous["evidence_path"]).unlink()
+        raw = b'{"team":{"UTeamID":31,"Dropped":true}}'.ljust(16 * 1024 * 1024)
+        self.replace_evidence(latest["id"], raw)
+        self.archive.reload()
+        self.assertEqual(self.archive.coverage()["snapshot_evidence"], {"failed": [], "unchecked": []})
+        self.assertIs(self.archive.detail("teams", "31")["item"]["metadata"]["dropped"], True)
+
+        self.replace_evidence(latest["id"], raw + b" ")
+        (self.root / day["evidence_path"]).unlink()
+        self.archive.reload()
+        coverage = self.archive.coverage()
+        self.assertEqual(coverage["snapshot_evidence"], {
+            "failed": [{"snapshot_id": day["id"], "kind": "day", "key": DAY, "reason": "missing_file"}],
+            "unchecked": [{"snapshot_id": latest["id"], "kind": "division", "key": "11",
+                           "reason": "size_limit_exceeded"}],
+        })
+        self.assertEqual(coverage["metadata_evidence_issues"], 2)
+        self.assertIn("13", [gap["key"] for gap in coverage["resource_gaps"] if gap["kind"] == "division"])
+        self.assertNotIn("dropped", self.archive.detail("teams", "31")["item"]["metadata"])
+        item = self.archive.detail("divisions", "11")
+        self.assertEqual(item["item"]["metadata"]["game_minutes"], 50)
+        self.assertEqual(item["standings"][0]["games_played"], 1)
+
+    def test_archive_wide_report_verdict_has_its_own_scope_and_freshness(self):
+        path = self.root / "reports" / "coverage.json"
+        generated_at = json.loads(path.read_bytes())["generated_at"]
+        self.assertEqual(self.archive.coverage()["archive_report"], {
+            "status": "current", "generated_at": generated_at, "evidence_complete": True})
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db:
+            old = db.execute("SELECT evidence_path FROM snapshots WHERE kind='division' AND key='11' "
+                             "ORDER BY id LIMIT 1").fetchone()[0]
+        (self.root / old).unlink()
+        write_report(self.root, path.parent)
+        generated_at = json.loads(path.read_bytes())["generated_at"]
+        self.archive.reload()
+        coverage = self.archive.coverage()
+        self.assertEqual(coverage["snapshot_evidence"], {"failed": [], "unchecked": []})
+        self.assertEqual(coverage["archive_report"], {
+            "status": "current", "generated_at": generated_at, "evidence_complete": False})
+        self.assertIs(coverage["evidence_complete"], False)
+
+        with closing(Store(self.root, "http://127.0.0.1:12345")) as store:
+            store.requeue("division", "11")
+        self.archive.reload()
+        coverage = self.archive.coverage()
+        self.assertEqual(coverage["archive_report"], {
+            "status": "stale", "generated_at": generated_at, "evidence_complete": False})
+        self.assertIsNone(coverage["evidence_complete"])
+        self.assertIsNone(coverage["scoring_discrepancies"])
+
+    def test_missing_or_unreadable_report_keeps_explorer_evidence_visible(self):
+        path = self.root / "reports" / "coverage.json"
+        report = json.loads(path.read_bytes())
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db:
+            relative = db.execute("SELECT evidence_path FROM snapshots WHERE kind='day'").fetchone()[0]
+        (self.root / relative).unlink()
+        path.unlink()
+        cases = [
+            ("missing", None), ("unreadable", b"{"), ("unreadable", b"[]"), ("unreadable", b"{}"),
+            ("unreadable", json.dumps({**report, "inventory": []}).encode()),
+            ("unreadable", json.dumps({**report, "discrepancies": [None]}).encode()),
+            ("unreadable", json.dumps({**report, "coverage": {"by_year": [None]}}).encode()),
+            ("unreadable", json.dumps({**report, "generated_at": "2026-12-01T04:00:00"}).encode()),
+        ]
+        for status, raw in cases:
+            with self.subTest(status=status, size=len(raw) if raw else None):
+                if raw is not None:
+                    path.write_bytes(raw)
+                self.archive.reload()
+                coverage = self.archive.coverage()
+                self.assertEqual(coverage["archive_report"], {
+                    "status": status, "generated_at": None, "evidence_complete": None})
+                self.assertFalse(coverage["report_fresh"])
+                self.assertIsNone(coverage["evidence_complete"])
+                self.assertEqual([issue["reason"] for issue in coverage["snapshot_evidence"]["failed"]],
+                                 ["missing_file"])
+                self.assertEqual(self.archive.overview()["counts"]["games"], 2)
+                if raw is None:
+                    self.assertFalse(path.exists())
+                else:
+                    self.assertEqual(path.read_bytes(), raw)
 
     def test_global_games_include_daily_only_facts_and_either_crossover_participant(self):
         self.assertEqual(self.archive.overview()["counts"], {"games": 2, "teams": 3, "players": 2, "sessions": 2, "divisions": 3})

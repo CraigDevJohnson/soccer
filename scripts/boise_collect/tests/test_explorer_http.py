@@ -1,6 +1,6 @@
 """Exercise the loopback HTTP boundary without opening the real archive."""
 
-from contextlib import redirect_stderr
+from contextlib import closing, redirect_stderr
 import http.client
 import io
 import json
@@ -14,7 +14,10 @@ import unittest
 from unittest.mock import patch
 
 from scripts.boise_collect import explorer
-from scripts.boise_collect.explorer_data import QueryError, RecordNotFound
+from scripts.boise_collect.explorer_data import Archive, QueryError, RecordNotFound
+from scripts.boise_collect.model import parse_response
+from scripts.boise_collect.report import write_report
+from scripts.boise_collect.store import Store
 
 
 class FakeArchive:
@@ -145,6 +148,41 @@ class ExplorerHTTPTests(unittest.TestCase):
                 self.assertIn("error", json.loads(response.read()))
             finally:
                 connection.close()
+
+    def test_coverage_separates_the_saved_verdict_from_evidence_checked_on_reload(self):
+        with closing(Store(self.root, "http://127.0.0.1:12345")) as store:
+            store.queue_catalog()
+            attempt = store.start_attempt("catalog", "upcoming", 10)
+            snapshot = store.succeed(attempt, parse_response("catalog", "upcoming", []), "a" * 64, 11)
+            path = store.conn.execute("SELECT evidence_path FROM snapshots WHERE id=?", (snapshot,)).fetchone()[0]
+        write_report(self.root, self.root / "reports")
+        self.server.archive = Archive(self.root)
+        (self.root / path).unlink()
+        self.assertEqual(self.request("POST", "/api/reload")[0], 200)
+        status, _, coverage = self.request("GET", "/api/coverage")
+        self.assertEqual(status, 200)
+        self.assertEqual(coverage["snapshot_evidence"], {
+            "failed": [{"snapshot_id": snapshot, "kind": "catalog", "key": "upcoming", "reason": "missing_file"}],
+            "unchecked": [],
+        })
+        self.assertEqual(coverage["archive_report"]["status"], "current")
+        self.assertIs(coverage["archive_report"]["evidence_complete"], True)
+        self.assertIsNone(coverage["catalog"]["division_count"])
+
+    def test_nonfinite_saved_report_numbers_leave_coverage_available(self):
+        Store(self.root, "http://127.0.0.1:12345").close()
+        report = write_report(self.root, self.root / "reports")
+        report["coverage"]["by_year"] = [{"year": "2010", "requested_dates": "number-token"}]
+        encoded = json.dumps(report)
+        self.server.archive = Archive(self.root)
+        for token in ("NaN", "Infinity", "-Infinity", "1e400"):
+            with self.subTest(token=token):
+                (self.root / "reports/coverage.json").write_text(encoded.replace('"number-token"', token))
+                self.assertEqual(self.request("POST", "/api/reload")[0], 200)
+                status, _, coverage = self.request("GET", "/api/coverage")
+                self.assertEqual(status, 200)
+                self.assertEqual(coverage["archive_report"]["status"], "unreadable")
+                self.assertEqual(coverage["snapshot_evidence"], {"failed": [], "unchecked": []})
 
     def test_api_rejects_cross_origin_and_cross_site_before_archive_access(self):
         for headers in ({"Origin": "https://attacker.example"}, {"Origin": "null"},

@@ -9,7 +9,7 @@ This is a **single-context** repository:
 - `CONTEXT.md` at the repository root holds the domain glossary and context.
 - `docs/adr/` holds architecture decision records.
 
-Neither exists yet. Until they do, `README.md` is the specification: it defines the terms (Visitor, Team, Session, Session link, Member link) and gives the reason behind each choice.
+`CONTEXT.md` defines archive evidence terms. `README.md` is the specification for behavior and defines Visitor, Team, Session, Session link and Member link.
 
 ## Before exploring, read these
 

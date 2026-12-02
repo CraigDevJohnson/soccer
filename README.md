@@ -91,6 +91,8 @@ The archive preserves public Boise game schedules, registrations, official stand
 
 The [collector](docs/operations/boise-collector.md) keeps SQLite, sanitized source evidence and coverage reports. The [local explorer](docs/operations/boise-explorer.md) browses the dataset on loopback. Its team filter finds games by either participant ID even when the league omits the registration details. Node 24+, Python 3.11+ and `task collector:setup` install the locked Bruno transport for collection and offline tests.
 
+Explorer Coverage checks the last successful snapshot for each source and lists failed checks separately from files skipped at its 16 MiB read limit. The saved coverage report gives the dated result for the whole archive. The explorer, report and archive publisher share the same evidence path, SHA-256 and JSON object checks. Publication also enforces its 64 MiB limit and checks the fields each source may retain.
+
 The [migration runbook](docs/operations/archive-migration.md) covers portable generations and the separate private AWS worker. Each import verifies a complete restore. A protected GitHub Actions workflow can admit a bounded refresh, inspect its status, resume its remaining work or retire it with its accepted observations and gaps. The scheduler starts disabled and the worker checks collection permission before contacting the league. After the approved bootstrap, merged archive infrastructure changes go to dev first and require approval for production. Each environment’s committed image digest selects its worker, including replacements. During cutover, dev rehearses the import with collection off and production receives the first live observations. The Lobby archive workspace remains a later delivery.
 
 ## Running it

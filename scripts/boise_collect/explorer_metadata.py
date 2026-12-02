@@ -2,10 +2,12 @@
 
 from collections import defaultdict
 from datetime import datetime, timezone
-import hashlib
-import json
 import re
 
+from .evidence import VerifiedEvidence, verify_evidence
+
+
+EXPLORER_EVIDENCE_LIMIT = 16 * 1024 * 1024
 
 TEAM_FIELDS = {"Color": "color", "Dropped": "dropped", "div_code": "div_code",
                "division_name": "division_name"}
@@ -45,7 +47,7 @@ def load_metadata(root, snapshot_rows, latest_ids):
     values = {kind: defaultdict(dict) for kind in ("teams", "divisions", "sessions", "definitions")}
     sources = {kind: defaultdict(dict) for kind in values}
     snapshots = {row["id"]: source(row) for row in snapshot_rows}
-    issues = []
+    issues = {"failed": [], "unchecked": []}
     catalog_counts = {}
 
     def remember(kind, ident, attributes, provenance):
@@ -57,11 +59,21 @@ def load_metadata(root, snapshot_rows, latest_ids):
                 values[kind][ident][key] = value
                 sources[kind][ident][key] = provenance
 
-    def walk(obj, provenance):
-        if isinstance(obj, list):
-            for child in obj:
-                walk(child, provenance)
-        elif isinstance(obj, dict):
+    def walk(document, provenance):
+        # Keep document order so a later field replaces an earlier observation.
+        pending = [iter((document,))]
+        while pending:
+            try:
+                obj = next(pending[-1])
+            except StopIteration:
+                pending.pop()
+                continue
+            if isinstance(obj, list):
+                pending.append(iter(obj))
+                continue
+            if not isinstance(obj, dict):
+                continue
+            pending.append(iter(obj.values()))
             if isinstance(obj.get("upcoming_leagues"), list):
                 catalog_counts[provenance["snapshot_id"]] = len({str(row["UDivSeasonID"])
                     for row in obj["upcoming_leagues"] if isinstance(row, dict) and row.get("UDivSeasonID") is not None})
@@ -79,25 +91,17 @@ def load_metadata(root, snapshot_rows, latest_ids):
                 rules = {key: obj[key] for key in POINT_FIELDS if obj.get(key) is not None}
                 if rules:
                     remember("divisions", obj["division_season"].get("UDivSeasonID"), {"scoring_rules": rules}, provenance)
-            for child in obj.values():
-                if isinstance(child, (dict, list)):
-                    walk(child, provenance)
 
     for row in sorted((row for row in snapshot_rows if row["id"] in latest_ids),
                       key=lambda row: (row["fetched_at"], row["id"])):
-        expected = f"evidence/{row['evidence_sha256']}.json"
-        path = root / expected
-        try:
-            if (row["evidence_path"] != expected or path.is_symlink()
-                    or not path.resolve().is_relative_to(root / "evidence")
-                    or path.stat().st_size > 16 * 1024 * 1024):
-                raise ValueError
-            raw = path.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != row["evidence_sha256"]:
-                raise ValueError
-            walk(json.loads(raw), snapshots[row["id"]])
-        except (OSError, ValueError, RecursionError):
-            issues.append(row["id"])
+        result = verify_evidence(root, row["evidence_path"], row["evidence_sha256"],
+                                 max_bytes=EXPLORER_EVIDENCE_LIMIT)
+        if isinstance(result, VerifiedEvidence):
+            walk(result.document, snapshots[row["id"]])
+        else:
+            group = "unchecked" if result == "size_limit_exceeded" else "failed"
+            issues[group].append({"snapshot_id": row["id"], "kind": row["kind"],
+                                  "key": row["key"], "reason": result})
     return values, sources, snapshots, issues, catalog_counts
 
 
