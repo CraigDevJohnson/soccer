@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -57,6 +57,73 @@ def division(ident, goals, result="2 - 1"):
             "teams": [{**deepcopy(TEAMS[own]), "gamesplayed": 1, "wins": 1, "losses": 0,
                        "ties": 0, "goalsfor": 2, "goalsagainst": 1, "points": goals, "position": 1}],
             "player_standings": leaders, "win_point": 10, "tie_point": 5, "loss_point": 0, "goal_point": 5}
+
+
+SYNTHETIC_GAMES = 10_000
+SPARSE_TEAM = "777"
+ABSENT_TEAM = "779"
+BROAD_TEAM = "31"
+RECURRING_TEAM = "6000"
+TIED_GAME_IDS = (999, 1000)
+
+
+def synthetic_archive(root):
+    now = 0.0
+    with closing(Store(root, "http://127.0.0.1:12345")) as store:
+        store.queue_interval(date.fromisoformat(DAY), date.fromisoformat(DAY))
+        day = {"data": {"1": [{"game": game(), "field": 1}, {"game": game(102, 33, 31, 11, ""), "field": 1}]}}
+        for kind, key, body in (("day", DAY, day), ("division", "11", division(11, 2)), ("division", "12", division(12, 3))):
+            now += 1
+            attempt = store.start_attempt(kind, key, now)
+            raw = json.dumps(body).encode()
+            store.succeed(attempt, parse_response(kind, key, body), hashlib.sha256(raw).hexdigest(), now)
+        snapshot = store.conn.execute("SELECT snapshot_id FROM games WHERE id='101'").fetchone()[0]
+        rows = []
+        for i in range(SYNTHETIC_GAMES - 2):
+            ident = 200 + i
+            day = date(2010, 1, 1) + timedelta(days=i % (3 * 365))
+            start = f"{day}T09:00:00"
+            home, away = str(5000 + i % 150), str(5150 + i % 150)
+            if i % 97 == 0:
+                start = None
+            if i % 5 == 0:
+                home, away = BROAD_TEAM, "32" if i % 10 == 0 else "33"
+            elif i % 40 == 1:
+                home = RECURRING_TEAM
+            if ident in TIED_GAME_IDS:
+                home, start = SPARSE_TEAM, "2011-06-15T09:00:00"
+            unscored = ident == TIED_GAME_IDS[0] or i % 7 == 0
+            scores = (None, None, "") if unscored else (2, 1, "2 - 1")
+            rows.append((str(ident), home, away, start, *scores, snapshot, json.dumps({"field": 1 + i % 6})))
+        with store.conn:
+            store.conn.executemany(
+                "INSERT INTO games(id,facility_id,home_id,away_id,start_local,home_score,away_score,result,"
+                "winner_id,snapshot_id,data_json) VALUES (?,4,?,?,?,?,?,?,NULL,?,?)", rows)
+
+
+class CountingOrder(list):
+    def __init__(self, ids):
+        super().__init__(ids)
+        self.visits = 0
+
+    def __iter__(self):
+        for ident in super().__iter__():
+            self.visits += 1
+            yield ident
+
+
+class TouchedItems(dict):
+    def __init__(self, items):
+        super().__init__(items)
+        self.touched = set()
+
+    def __getitem__(self, ident):
+        self.touched.add(ident)
+        return super().__getitem__(ident)
+
+    def get(self, ident, default=None):
+        self.touched.add(ident)
+        return super().get(ident, default)
 
 
 class ExplorerDataTests(unittest.TestCase):
@@ -552,6 +619,100 @@ class ExplorerDataTests(unittest.TestCase):
         self.assertEqual(self.archive.detail("games", "101")["record"]["home_score"], 9)
         self.assertFalse(self.archive.coverage()["report_fresh"])
         self.assertFalse(self.archive.overview()["archive"]["source_changed"])
+
+
+class GameFilterScaleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        synthetic_archive(Path(cls.temporary.name))
+        cls.archive = Archive(Path(cls.temporary.name))
+        cls.everything = cls.all_pages({})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    @classmethod
+    def all_pages(cls, params):
+        items, offset = [], 0
+        while True:
+            page = cls.archive.list_items("games", {**params, "limit": "200", "offset": str(offset)})
+            items += page["items"]
+            offset += 200
+            if offset >= page["total"]:
+                return items
+
+    def instrument(self):
+        state = self.archive._state
+        order, games = CountingOrder(state["order"]["games"]), TouchedItems(state["items"]["games"])
+        self.archive._state = {**state, "order": {**state["order"], "games": order},
+                               "items": {**state["items"], "games": games}}
+        self.addCleanup(setattr, self.archive, "_state", state)
+        return order, games
+
+    def expected_from_game_fields(self, params):
+        nonindexed = {key: value for key, value in params.items() if key not in ("session", "division", "team", "year")}
+        scoped = self.all_pages(nonindexed) if nonindexed else self.everything
+
+        def keeps(item):
+            return (all(params[key] in (item["home_" + field], item["away_" + field])
+                        for key, field in (("session", "session_id"), ("division", "division_id"), ("team", "id"))
+                        if key in params)
+                    and ("year" not in params or (item["start_local"] or "")[:4] == params["year"]))
+        return [item for item in scoped if keeps(item)]
+
+    def test_full_walk_is_newest_first_with_numeric_ties_and_missing_times_last(self):
+        ids = [item["id"] for item in self.everything]
+        self.assertEqual(len(ids), SYNTHETIC_GAMES)
+        by_start = {item["id"]: item["start_local"] or "" for item in self.everything}
+        self.assertEqual(ids, sorted(by_start, key=lambda ident: (by_start[ident], int(ident)), reverse=True))
+        self.assertNotEqual(ids, sorted(by_start, key=lambda ident: (by_start[ident], ident), reverse=True))
+        self.assertIsNone(self.everything[-1]["start_local"])
+
+    def test_two_matches_and_empty_results_never_walk_the_whole_archive(self):
+        order, games = self.instrument()
+        result = self.archive.list_items("games", {"team": SPARSE_TEAM})
+        self.assertEqual([item["id"] for item in result["items"]], ["1000", "999"])
+        self.assertEqual((result["total"], result["limit"], result["offset"]), (2, 50, 0))
+        self.assertEqual(result["items"][0]["away_name"], "Opponent")
+        self.assertIs(result["items"][1]["scored"], False)
+        self.assertEqual(result["items"], [item for item in self.everything if item["id"] in ("1000", "999")])
+        self.assertEqual(order.visits, 0)
+        self.assertEqual(games.touched, {"1000", "999"})
+        for params in ({"team": ABSENT_TEAM, "limit": "7", "offset": "3"}, {"team": SPARSE_TEAM, "year": "2010", "limit": "7", "offset": "3"}):
+            with self.subTest(params=params):
+                games.touched.clear()
+                self.assertEqual(self.archive.list_items("games", params), {"items": [], "total": 0, "limit": 7, "offset": 3})
+                self.assertEqual(order.visits, 0)
+                self.assertEqual(games.touched, set())
+
+    def test_broad_filters_keep_the_preordered_walk(self):
+        expected = self.expected_from_game_fields({"team": BROAD_TEAM})
+        order, _ = self.instrument()
+        result = self.archive.list_items("games", {"team": BROAD_TEAM, "limit": "5"})
+        self.assertEqual(result, {"items": expected[:5], "total": len(expected), "limit": 5, "offset": 0})
+        self.assertEqual(order.visits, SYNTHETIC_GAMES)
+
+    def test_indexed_filters_match_the_full_walk_across_pages(self):
+        cases = [{"team": SPARSE_TEAM}, {"team": ABSENT_TEAM}, {"team": RECURRING_TEAM}, {"team": RECURRING_TEAM, "year": "2010"},
+                 {"team": "5003"}, {"team": BROAD_TEAM}, {"team": "32"}, {"session": "327"}, {"session": "328"},
+                 {"division": "13"}, {"division": "12", "team": BROAD_TEAM}, {"year": "2011"},
+                 {"team": RECURRING_TEAM, "status": "unscored"}, {"team": RECURRING_TEAM, "from": "2011-03-01", "to": "2011-09-30"},
+                 {"team": RECURRING_TEAM, "field": "2"}, {"team": RECURRING_TEAM, "search": "60"}, {"team": BROAD_TEAM, "search": "opponent"},
+                 {"session": "328", "year": "2010", "status": "scored"}, {"team": SPARSE_TEAM, "from": "2011-06-15"}]
+        for params in cases:
+            expected = self.expected_from_game_fields(params)
+            if params.get("team") == RECURRING_TEAM:
+                self.assertTrue(expected, params)
+            for limit, offset in ((1, 0), (1, 1), (7, 3), (200, 0), (50, max(len(expected) - 2, 0)), (5, len(expected))):
+                with self.subTest(params=params, limit=limit, offset=offset):
+                    page = self.archive.list_items("games", {**params, "limit": str(limit), "offset": str(offset)})
+                    self.assertEqual(page, {"items": expected[offset:offset + limit], "total": len(expected),
+                                            "limit": limit, "offset": offset})
+        self.assertTrue(any(item["start_local"] is None for item in self.expected_from_game_fields({"team": RECURRING_TEAM})))
+        with self.assertRaises(QueryError):
+            self.archive.list_items("games", {"team": SPARSE_TEAM, "player": "7"})
 
 
 if __name__ == "__main__":

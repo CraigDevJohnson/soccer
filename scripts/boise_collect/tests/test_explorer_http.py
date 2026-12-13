@@ -18,6 +18,7 @@ from scripts.boise_collect.explorer_data import Archive, QueryError, RecordNotFo
 from scripts.boise_collect.model import parse_response
 from scripts.boise_collect.report import write_report
 from scripts.boise_collect.store import Store
+from scripts.boise_collect.tests.test_explorer_data import ABSENT_TEAM, SPARSE_TEAM, CountingOrder, synthetic_archive
 
 
 class FakeArchive:
@@ -148,6 +149,19 @@ class ExplorerHTTPTests(unittest.TestCase):
                 self.assertIn("error", json.loads(response.read()))
             finally:
                 connection.close()
+
+    def test_sparse_team_page_and_empty_result_skip_the_global_order(self):
+        synthetic_archive(self.root)
+        archive = self.server.archive = Archive(self.root)
+        order = CountingOrder(archive._state["order"]["games"])
+        archive._state["order"]["games"] = order
+        status, _, page = self.request("GET", f"/api/games?team={SPARSE_TEAM}&limit=1&offset=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(page, {"items": [archive.detail("games", "999")["item"]], "total": 2, "limit": 1, "offset": 1})
+        status, _, empty = self.request("GET", f"/api/games?team={ABSENT_TEAM}&limit=5&offset=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(empty, {"items": [], "total": 0, "limit": 5, "offset": 2})
+        self.assertEqual(order.visits, 0)
 
     def test_coverage_separates_the_saved_verdict_from_evidence_checked_on_reload(self):
         with closing(Store(self.root, "http://127.0.0.1:12345")) as store:

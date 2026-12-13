@@ -73,6 +73,11 @@ def _bounds(identifiers, games):
     return (min(starts), max(starts)) if starts else (None, None)
 
 
+def _games_newest_first(games, identifiers=None):
+    return sorted(games if identifiers is None else identifiers,
+                  key=lambda ident: (games[ident]["start_local"] or "", int(ident)), reverse=True)
+
+
 def _player_summary(ident, entries):
     player = {"id": ident, "entry_count": len(entries),
               "team_count": len({entry["team_id"] for entry in entries}),
@@ -331,7 +336,7 @@ class Archive:
             "divisions": sorted(divisions, key=lambda k: (-(divisions[k]["session_number"] or 0), divisions[k]["name"].casefold(), int(k))),
             "teams": sorted(teams, key=lambda k: (teams[k]["name"].casefold(), -(teams[k]["session_number"] or 0), int(k))),
             "players": sorted(players, key=lambda k: (-(players[k]["recorded_points"] or 0), int(k))),
-            "games": sorted(games, key=lambda k: (games[k]["start_local"] or "", int(k)), reverse=True),
+            "games": _games_newest_first(games),
         }
         day_resources = [row for (kind, _), row in resources.items() if kind == "day"]
         failed_divisions = [row for (kind, _), row in resources.items() if kind == "division" and row["status"] != "success"]
@@ -453,8 +458,15 @@ class Archive:
                     candidates = members if candidates is None else candidates & members
         elif kind == "teams" and "player" in values:
             candidates = {entry["team_id"] for entry in state["entries_by_player"].get(values["player"], ())}
+        identifiers = state["order"][kind]
+        if kind == "games" and candidates is not None:
+            count = len(candidates)
+            estimated_sort_comparisons = count * count.bit_length()
+            if estimated_sort_comparisons < len(identifiers):
+                identifiers = _games_newest_first(state["items"]["games"], candidates)
+                candidates = None
         matched, scoped_players = [], {}
-        for ident in state["order"][kind]:
+        for ident in identifiers:
             if candidates is not None and ident not in candidates:
                 continue
             item = state["items"][kind][ident]
