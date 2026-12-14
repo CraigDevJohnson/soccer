@@ -38,7 +38,7 @@ Boise only. A person finds a Team by Team ID, by name search, or by browsing the
 
 A Session link's token carries that choice and the moment it was made, so nothing about a Visitor is stored. Games starting after that moment are in unless excluded, so games the league posts later join the link by themselves.
 
-Errors are JSON `{code, message}`: `invalid_team_id` (400), `team_not_found` (404), `invalid_link` (404), `too_large` (413), `not_found` and `method_not_allowed` for unknown routes, `league_unavailable` (503, also logged as a `league_unavailable` line for an alert).
+Errors are JSON `{code, message}`: `invalid_team_id` (400), `team_not_found` (404), `invalid_link` (404), `too_large` (413), `not_found` and `method_not_allowed` for unknown routes, `league_unavailable` (503) and `internal` (500). The same alarm counts `league_unavailable` log messages and the `ERROR` lines the backend writes when it returns 500.
 For a Team with game rows, the backend reports `league_unavailable` if any one of `SchedGameDateTime`, `home_team.team_name` or `visitor_team.team_name` is missing from every row. An empty string or `null` counts as present and leaves that game unscheduled. An empty `games` list is valid.
 
 When the league fails for any one Team, a download, a new Session link and a Session link fetch all answer 503 rather than leaving that Team out: a file would look complete, a link would lose the Team for good, and a calendar app keeps its last full copy on a 503 but would delete the missing Team's games on a 200.

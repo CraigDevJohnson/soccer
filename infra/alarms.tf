@@ -1,13 +1,10 @@
 # Two alarms, both to the account's alerts topic, which emails Craig.
 
-# The code logs one `league_unavailable` line each time the league's
-# schedule service fails a request (README, "Errors"). This counts those
-# lines; the alarm fires on the first in any five minutes and clears after
-# five minutes without one.
+# Keep the LeagueUnavailable metric name to preserve its history.
 resource "aws_cloudwatch_log_metric_filter" "league_unavailable" {
   name           = "${local.name}-league-unavailable"
   log_group_name = aws_cloudwatch_log_group.server.name
-  pattern        = "{ $.msg = \"league_unavailable\" }"
+  pattern        = "{ $.msg = \"league_unavailable\" || $.level = \"ERROR\" }"
 
   metric_transformation {
     name          = "LeagueUnavailable"
@@ -19,7 +16,7 @@ resource "aws_cloudwatch_log_metric_filter" "league_unavailable" {
 
 resource "aws_cloudwatch_metric_alarm" "league_unavailable" {
   alarm_name          = "${local.name}-league-unavailable"
-  alarm_description   = "The league's schedule service failed a Let's Plan Soccer request, so downloads and Session links are answering 503. See docs/operations/deploy.md."
+  alarm_description   = "The league's schedule service was unavailable (503) or the Let's Plan Soccer backend hit an internal error (500). See docs/operations/deploy.md."
   namespace           = aws_cloudwatch_log_metric_filter.league_unavailable.metric_transformation[0].namespace
   metric_name         = aws_cloudwatch_log_metric_filter.league_unavailable.metric_transformation[0].name
   statistic           = "Sum"
