@@ -24,10 +24,13 @@ A bug fix starts with a test that fails without it.
 
 - Branch from `main` and keep each pull request to one topic.
 - CI must pass: its `Go` and `Infrastructure` jobs run on every pull request and never touch AWS. Codex reviews every pull request too.
-- Merge with Squash and merge. A merge to `main` that changes what is deployed deploys to dev, and production waits for Craig's approval; a docs-only merge deploys nothing ([docs/operations/deploy.md](docs/operations/deploy.md)).
+- Merge with Squash and merge. A push to `main` that changes deployed files normally starts `Deploy`. For auto-merged Dependabot updates, the next daily [Deploy catch-up](docs/operations/deploy.md#catching-up-after-auto-merges) starts any missing deployment. Dev goes first and production waits for Craig's approval. Docs alone deploy nothing.
 - A pull request that changes what the backend does, or how it is deployed, adds a line to [CHANGELOG.md](CHANGELOG.md) under the day's date. Dependency updates are left out.
 - Never commit secrets, state, plans, or tfvars outside `infra/environments/`. The `.gitignore` keeps most of them out.
 - GitHub Actions are pinned to a commit SHA with the version in a comment. Dependabot checks the Actions, the Go modules, the OpenTofu providers and the digest-pinned base images of the archive worker image weekly, and updates an Action's SHA and comment together. Minor and patch updates merge on their own once the required checks pass (`.github/workflows/dependabot-auto-merge.yml`); major updates, minor updates of a 0.x dependency, and every GitHub Actions update wait for Craig's review.
+- The weekly and manual `Security` runs check the `go` line in `go.mod` against [Go releases](https://go.dev/dl/?mode=json). If the Go patch job reports a newer stable patch for the same minor version, raise the pin in a pull request. An unreadable feed or missing minor version gives a warning. Pull requests and pushes skip the live check.
+
+Run `python3 scripts/test_maintenance.py` from the checkout to check both decisions offline with Git, Python 3.11+ and Ruby's built-in YAML reader.
 
 ## Commit messages
 

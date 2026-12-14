@@ -12,7 +12,7 @@ The historical archive uses its own state, roles and protected workflows. See th
 
 **On a pull request,** the `CI` workflow runs `task ci`: gofmt, vet, the Go tests, the Lambda build, and the OpenTofu checks for both roots against a mocked provider. It has no secrets and no cloud role, so it cannot touch AWS. Nothing is planned on a pull request.
 
-**On `main`,** a push that changes what is deployed (the Go code, `go.mod` and `go.sum`, calendar `infra/` other than its tests, `infra/bootstrap`, the archive root and archive environment inputs, `scripts/smoke.sh`, `Taskfile.yaml` or the workflow itself) starts the `Deploy` workflow. A change to docs alone deploys nothing.
+**On `main`,** a push that changes a [Deploy path](../../.github/workflows/deploy.yml) normally starts `Deploy`. These paths include the Go code, `go.mod`, `go.sum`, calendar infrastructure, `scripts/smoke.sh`, `Taskfile.yaml` and Deploy itself. Infrastructure tests, bootstrap, archive infrastructure and archive environment inputs are excluded. A change to docs alone deploys nothing.
 
 1. **Build,** once. The Go tests run, `task lambda` makes `dist/soccer.zip`, and the zip is kept as a workflow artifact named after the commit.
 2. **Deploy dev,** with no approval. The job signs in to AWS as `soccer-deployer-dev` through GitHub OIDC, runs `task infra:init` and plans with the build's zip (`task infra:plan:zip`), checks that the plan keeps the function's role ([The deploy roles](#the-deploy-roles)), then applies that exact plan (`task infra:apply`). The plan's resource lines and totals are on the run's summary page, and the full plan is in the log; the backend has no secrets, so neither shows anything private. Then `task infra:smoke` runs two checks:
@@ -23,6 +23,14 @@ The historical archive uses its own state, roles and protected workflows. See th
 One build, deployed in order: what reaches production is byte for byte what ran on dev. Two deploys of the same environment never overlap; a second run waits and is never cancelled part-way through an apply. A plan or apply that finds the state locked, by a plan on a computer for example, waits up to five minutes for the lock. The same source and Go toolchain always give the same zip (the build strips paths and commit stamps, and the archive carries a fixed time and mode), so a run whose Go code did not change plans `No changes.` for the function.
 
 To deploy `main` again without a push (after the one-time setup, or after a failed run), open Actions, choose `Deploy`, press "Run workflow" on `main`. Runs from any other branch or tag do nothing.
+
+### Catching up after auto-merges
+
+When Dependabot merges an update with the [workflow token](https://docs.github.com/en/actions/concepts/security/github_token), the push does not start `Deploy`. Each day at 14:17 UTC, `Deploy catch-up` checks the files selected by Deploy's push filters. If they changed on `main` since the last successful Deploy and no later run covers those changes, it starts `Deploy` on `main`. Dev runs first. Production still waits for Craig's approval.
+
+A run waiting for approval still covers the same files after a docs-only merge. A failed, cancelled or rejected run also counts as an attempt. Investigate it and use `Deploy` by hand to retry. If no successful baseline can be found and no run covers the files, the check fails for manual investigation.
+
+Run `Deploy catch-up` by hand for a read-only preview. It compares the selected branch with Deploy runs on `main`. Look for "would dispatch" or "nothing to deploy" in the "Compare Deploy paths" step. Only the daily run can start Deploy, and it skips the request if `main` moved during the check.
 
 ### Approving production
 

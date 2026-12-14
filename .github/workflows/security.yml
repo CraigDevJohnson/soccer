@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -55,6 +55,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test deployment and Go patch checks offline
+        run: python3 scripts/test_maintenance.py
       - name: Install workflow scanners
         run: |
           set -euo pipefail
@@ -75,3 +77,15 @@ jobs:
           "$RUNNER_TEMP/workflow-scanners/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
       - name: Audit workflow and Dependabot security
         run: '"$RUNNER_TEMP/workflow-scanners/zizmor" --offline --strict-collection .github'
+
+  go-patch:
+    name: Go patch
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the pinned Go patch
+        run: python3 scripts/go_patch.py
