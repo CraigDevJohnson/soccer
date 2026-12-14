@@ -35,7 +35,7 @@ Every Team, division, game and coach id is invented (`scripts/league_seed.json`)
 | Game ID | Day, counted from the launch | Boise time | Field | Home vs Away |
 |---|---|---|---|---|
 | `9100001` | 14 days before | 19:15 | 3 | ROVERS vs KICKERS |
-| `9100002` | 7 days before | 20:00 | 1 | BANDITS vs ROVERS |
+| `9100002` | 7 days before | 20:00 | 1 | BANDITS vs ROVERS, final score `5 - 3` |
 | `9100003` | 7 days after | 19:15 | 3 | KICKERS vs ROVERS |
 | `9100006` | 10 days after | 19:15 | 2 | KICKERS vs BANDITS |
 | `9100004` | 14 days after | 18:30 | 1 | BANDITS vs ROVERS |
@@ -85,9 +85,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Find a Team](./find-a-team.md) covers the Team ID lookup, the name search, division browsing, combining Teams, what is left out, and the errors, unknown routes included.
+- [Find a Team](./find-a-team.md) covers the Team ID lookup and results, the name search, division browsing, combining Teams, what is left out, and the errors, unknown routes included.
 - [Choose games and download](./download.md) covers the default ticks, changed ticks, the .ics file, its titles and times, and the Google Calendar event bodies.
-- [Session link](./session-link.md) covers making a link, a calendar app's fetch, games the league posts later, a failing league, and the end-of-Session notice, also when it has to wait.
+- [Session link](./session-link.md) covers making a link, a calendar app's fetch, final scores, games the league posts later, a failing league, and the end-of-Session notice, also when it has to wait.
 - [The next Session](./next-session.md) covers `follow`, `ask` and `none`, one-day events, and the coach that is compared but never named.
 - [Member link](./member-link.md) covers the calendar behind a Member link and Remembered teams moving on to their next Session.
 

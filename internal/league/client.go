@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,6 +73,7 @@ type teamResponse struct {
 			UTeamID  flexString `json:"UTeamID"`
 			TeamName wireString `json:"team_name"`
 		} `json:"visitor_team"`
+		Result json.RawMessage `json:"result"`
 	} `json:"games"`
 }
 
@@ -212,12 +214,28 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 			Away:   g.VisitorTeam.TeamName.value,
 			HomeID: strings.TrimSpace(string(g.HomeTeam.UTeamID)),
 			AwayID: strings.TrimSpace(string(g.VisitorTeam.UTeamID)),
+			Result: gameResult(g.Result),
 		})
 	}
 	if len(body.Games) > 0 && (!sawTime || !sawHomeName || !sawVisitorName) {
 		return Team{}, fmt.Errorf("%w: team %s: a required key is missing from every game", ErrUnavailable, id)
 	}
 	return team, nil
+}
+
+func gameResult(raw json.RawMessage) Result {
+	var text string
+	if len(raw) == 0 || json.Unmarshal(raw, &text) != nil || strings.TrimSpace(text) == "" {
+		return Result{}
+	}
+	if left, right, ok := strings.Cut(text, "-"); ok {
+		home, homeErr := strconv.ParseUint(strings.TrimSpace(left), 10, strconv.IntSize-1)
+		away, awayErr := strconv.ParseUint(strings.TrimSpace(right), 10, strconv.IntSize-1)
+		if homeErr == nil && awayErr == nil {
+			return Result{Score: &Score{Home: int(home), Away: int(away)}}
+		}
+	}
+	return Result{Text: text}
 }
 
 // saysMessage reports whether a 404 or 410 body is the league's own answer

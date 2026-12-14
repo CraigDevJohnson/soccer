@@ -136,7 +136,7 @@ class League:
             "schedGameEndTime": None,
             "field_name": field_name,
             "Field": number,
-            "result": None,
+            "result": game.get("result"),
             "FacilityID": self.facility,
             "UTeam1": home["id"],
             "UTeam2": away["id"],

@@ -27,25 +27,20 @@ const (
 )
 
 // Event is one game to write. Home and Away are the two sides as the league
-// lists them. Team is the Team this calendar is for that plays in the game,
-// written as the league names that side; the title puts it first. It is
-// empty when the calendar is for both sides, or for neither, and the title
-// then keeps the league's Home vs Away order.
+// lists them. TeamIsAway is true when only the away Team is selected.
 type Event struct {
-	GameID string
-	Start  time.Time
-	End    time.Time
-	Field  string
-	Home   string
-	Away   string
-	Team   string
+	GameID     string
+	Start      time.Time
+	End        time.Time
+	Field      string
+	Home       string
+	Away       string
+	TeamIsAway bool
+	Result     league.Result
 }
 
-// Title is the event's summary line: the person's Team, its opponent and
-// the field, such as "ROVERS vs KICKERS - Field 3", so a glance at the
-// calendar says where the game is. The field is left off only when the
-// league gave none. A field the league names rather than numbers is written
-// as given, "North Court" rather than "Field North Court".
+// Title puts the person's Team first and the field last. A final score
+// replaces "vs" between the Teams.
 func Title(e Event) string {
 	title := matchup(e)
 	if field := FieldLabel(e.Field); field != "" {
@@ -54,21 +49,28 @@ func Title(e Event) string {
 	return title
 }
 
-// matchup is "<Team> vs <opponent>": e.Team first when it is one side and
-// not the other, else Home vs Away.
-func matchup(e Event) string {
-	first, second := e.Home, e.Away
-	if sameTeam(e.Team, e.Away) && !sameTeam(e.Team, e.Home) {
-		first, second = e.Away, e.Home
+func (e Event) awayFirst() bool {
+	if !e.TeamIsAway {
+		return false
 	}
-	return fmt.Sprintf("%s vs %s", first, second)
+	if e.Result.Score != nil {
+		return true
+	}
+	away := strings.TrimSpace(e.Away)
+	return away != "" && !strings.EqualFold(away, strings.TrimSpace(e.Home))
 }
 
-// sameTeam compares two Team names as the league might vary them: trimmed,
-// ignoring case. Two empty names are not the same Team.
-func sameTeam(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	return a != "" && strings.EqualFold(a, b)
+func matchup(e Event) string {
+	first, second := e.Home, e.Away
+	awayFirst := e.awayFirst()
+	if awayFirst {
+		first, second = second, first
+	}
+	if score := e.Result.Score; score != nil {
+		firstGoals, secondGoals := score.Goals(awayFirst)
+		return fmt.Sprintf("%s %d-%d %s", first, firstGoals, secondGoals, second)
+	}
+	return fmt.Sprintf("%s vs %s", first, second)
 }
 
 // FieldLabel names a field for a person: "Field 3" for a field the league
@@ -143,15 +145,20 @@ func Write(c Calendar, stamp time.Time) (string, error) {
 	return cal.Serialize(ics.WithNewLineWindows), nil
 }
 
-// description is the event's longer text: the field, the game as the
-// league lists it, Home vs Away, and the place. Only the title puts the
-// calendar's Team first.
+// The site compares the first line to detect a change of field.
 func description(e Event) string {
 	lines := []string{}
 	if field := FieldLabel(e.Field); field != "" {
 		lines = append(lines, field)
 	}
 	lines = append(lines, fmt.Sprintf("%s vs %s", e.Home, e.Away), "Let's Play Soccer, Boise")
+	if score := e.Result.Score; score != nil {
+		lines = append(lines, fmt.Sprintf("Final: %s %d, %s %d", e.Home, score.Home, e.Away, score.Away))
+	} else if text := e.Result.Text; text != "" {
+		// The iCalendar writer escapes LF but leaves bare CR intact.
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		lines = append(lines, "Result: "+strings.ReplaceAll(text, "\r", "\n"))
+	}
 	return strings.Join(lines, "\n")
 }
 

@@ -13,9 +13,13 @@ This is one Tool behind [The Lobby](https://github.com/CraigDevJohnson/the-lobby
 
 Boise only. A person finds a Team by Team ID, by name search, or by browsing the divisions at the Facility; combines several Teams; keeps the remaining games ticked (the default) or changes them; and gets either a file to download or a Session link that calendar apps fetch. Every game is a 45-minute event in Mountain time, titled with the person's Team first, then its opponent, then the field: `ROVERS vs KICKERS - Field 3`, so the title alone says where to go. The Team's side is read from the Team IDs the league puts on each game, or from its name when the league leaves those out; a game between two of the chosen Teams keeps the league's Home vs Away order. The field is the number the league gives (a field the league names instead is written as given); a game the league lists with no time, field or opponent yet is left out as unscheduled, so every title carries its field. The description repeats the field and lists the game as the league does, Home vs Away.
 
+After kickoff, a score from the league replaces `vs` in the title. If ROVERS lost away, the title reads `ROVERS 3-5 BANDITS - Field 1`. The description ends with `Final: BANDITS 5, ROVERS 3`, always Home first. A result in words adds only a last line such as `Result: Forfeit`. Upcoming games and games without a result stay unchanged.
+
+Downloads, Session links, Member links and Google event bodies use the same wording. The score comes from the existing Team lookup. A correction appears on the next fetch with the same event ID, start and field.
+
 | Method and path | What it does |
 |---|---|
-| `GET /teams/{teamID}` | One Team and its games, each marked `remaining` or not, with each side's Team ID (`home_id`, `away_id`) when the league gives them |
+| `GET /teams/{teamID}` | One Team and its games. Each game has a `remaining` flag, the side IDs (`home_id`, `away_id`) when available and an optional `result` for played games |
 | `GET /teams/{teamID}/next` | The Team that carries this one on into the next Session, or the Teams to choose from |
 | `GET /schedule?team=…&team=…` | Several Teams combined (up to 10); a game between two of them appears once. Teams that can't be read are listed in `failed` |
 | `GET /teams?q=…` | Name search at the Facility (a Team ID matches too) |
@@ -27,6 +31,8 @@ Boise only. A person finds a Team by Team ID, by name search, or by browsing the
 | `POST /feeds` | The calendar behind a Member link, and its Remembered teams moved on to their next Session: `{calendar, teams}` (see Member links) |
 | `POST /events` | The chosen games as Google Calendar event bodies, for the site to write into a Member's Google calendar: `{events}` (see Google Calendar events) |
 | `GET /healthz` | 204 |
+
+Only `GET /teams/{teamID}` includes a game's `result`. For the ROVERS game above, it returns `{"for":3,"against":5,"outcome":"lost"}`. The two integers count goals by the requested Team and its opponent. The outcome is `won`, `lost` or `drew`. The field is absent if the game is still `remaining`, the league gives no numeric score or the Team's side is unclear. `GET /schedule` omits it even for one Team.
 
 `POST /calendar` and `POST /links` take the Teams and only what the person changed from the default:
 
