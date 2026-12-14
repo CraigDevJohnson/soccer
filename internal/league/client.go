@@ -229,13 +229,18 @@ func gameResult(raw json.RawMessage) Result {
 		return Result{}
 	}
 	if left, right, ok := strings.Cut(text, "-"); ok {
-		home, homeErr := strconv.ParseUint(strings.TrimSpace(left), 10, strconv.IntSize-1)
-		away, awayErr := strconv.ParseUint(strings.TrimSpace(right), 10, strconv.IntSize-1)
-		if homeErr == nil && awayErr == nil {
-			return Result{Score: &Score{Home: int(home), Away: int(away)}}
+		home, homeOK := parseGoals(left)
+		away, awayOK := parseGoals(right)
+		if homeOK && awayOK {
+			return Result{Score: &Score{Home: home, Away: away}}
 		}
 	}
 	return Result{Text: text}
+}
+
+func parseGoals(s string) (int, bool) {
+	goals, err := strconv.Atoi(strings.TrimSpace(s))
+	return goals, err == nil && !strings.ContainsAny(s, "+-")
 }
 
 // saysMessage reports whether a 404 or 410 body is the league's own answer
