@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-14
+
+- Session links, Member links and downloads return 503 if the league omits the same required key from every game row for a Team. This keeps calendar apps from deleting games.
+
 ## 2026-12-13
 
 - The local explorer skips unrelated games when a Team, Session, division or year filter matches only a few games. Results keep their order across pages.
