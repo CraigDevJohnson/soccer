@@ -63,8 +63,8 @@ resource "aws_lambda_function" "server" {
   architectures    = ["arm64"]
 
   memory_size = 256
-  # Every request answers within 8 seconds (the router's deadline), and the
-  # site gives up at 10, so a longer run would only cost money.
+  # The Lobby's soccer client waits 7 seconds. The router sets an 8-second
+  # request deadline. Lambda limits the whole invocation to 10 seconds.
   timeout = 10
 
   environment {

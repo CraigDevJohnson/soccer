@@ -473,9 +473,9 @@ func since(asOf *time.Time, now time.Time) time.Time {
 	return asOf.Truncate(time.Second)
 }
 
-// deadline bounds every request's context. Unlike chi's Timeout middleware
-// it writes nothing itself, so a handler that answers 503 after the league
-// times out is not overwritten with a 504 (API Gateway's own cap is 30s).
+// deadline cancels the request context without writing a 504, so the handler
+// can report a league timeout as 503. The Function URL invokes Lambda directly.
+// The function has a 10-second timeout (infra/lambda.tf).
 func deadline(d time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,11 +10,11 @@ Let's Plan Soccer's backend is a small hobby project that Craig Johnson runs. Is
 
 ## Working on it
 
-You need Go (the version in `go.mod`), [Task](https://taskfile.dev), and OpenTofu 1.13 for the checks of `infra/`.
+To run the server, install the Go version in [go.mod](go.mod) and [Task](https://taskfile.dev). For `task ci`, also install Node.js 24 or newer with npm, Python 3.11 or newer, and OpenTofu 1.13.
 
 ```sh
 task run      # serve on http://127.0.0.1:8081
-task ci       # gofmt, vet, the Go tests and the offline OpenTofu checks
+task ci       # gofmt, vet, Go and collector tests, and offline OpenTofu checks
 task lambda   # build dist/soccer.zip, as CI and the deploy do
 ```
 
@@ -23,7 +23,9 @@ A bug fix starts with a test that fails without it.
 ## Pull requests
 
 - Branch from `main` and keep each pull request to one topic.
-- CI must pass: its `Go` and `Infrastructure` jobs run on every pull request and never touch AWS. Codex reviews every pull request too.
+- The `main` ruleset requires seven checks. Codex also reviews each pull request.
+  - [CI](.github/workflows/ci.yml) runs `Go`, `Infrastructure`, `Collector (Python 3.11)`, `Collector (Python 3.15)` and `Archive worker image`.
+  - [Security](.github/workflows/security.yml) runs `Secret scan` and `Workflow security` on pull requests.
 - Merge with Squash and merge. A push to `main` that changes deployed files normally starts `Deploy`. For auto-merged Dependabot updates, the next daily [Deploy catch-up](docs/operations/deploy.md#catching-up-after-auto-merges) starts any missing deployment. Dev goes first and production waits for Craig's approval. Docs alone deploy nothing.
 - A pull request that changes what the backend does, or how it is deployed, adds a line to [CHANGELOG.md](CHANGELOG.md) under the day's date. Dependency updates are left out.
 - Never commit secrets, state, plans, or tfvars outside `infra/environments/`. The `.gitignore` keeps most of them out.

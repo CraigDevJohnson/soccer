@@ -98,13 +98,13 @@ The [migration runbook](docs/operations/archive-migration.md) covers portable ge
 
 ## Running it
 
-The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). The combined `task ci` installs the locked Bruno runtime when needed and tests the collector with local fixtures.
+The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). For `task ci`, install the [additional prerequisites](CONTRIBUTING.md#working-on-it). The task installs the locked Bruno runtime when needed and tests the collector with local fixtures.
 
 ```sh
 task run          # http://127.0.0.1:8081 (SOCCER_ADDR to change)
-task ci           # gofmt, vet, tests, and the OpenTofu checks below
+task ci           # gofmt, vet, Go and collector tests, and the OpenTofu checks below
 task lambda       # dist/soccer.zip for provided.al2023 on arm64
-task infra:check  # format, validate and test infra/ and infra/bootstrap offline (needs OpenTofu)
+task infra:check  # check formatting, validate and test infra/, infra/bootstrap and infra/archive offline
 ```
 
 | Variable | Meaning |
@@ -116,7 +116,9 @@ task infra:check  # format, validate and test infra/ and infra/bootstrap offline
 
 ## Deploying it
 
-`infra/` is the OpenTofu for one deployment: the function, its Function URL that only the site's role may call, its log group and two alarms. There are two deployments, dev and production, one per site environment, and their inputs are committed in `infra/environments/`. GitHub Actions deploys them: `CI` runs `task ci` on every pull request and never touches AWS, and `Deploy` builds `main`, applies dev, then applies production once Craig approves it in GitHub. The deploy roles it signs in with are `infra/bootstrap`, applied by hand once. On a computer, `task infra:plan` (`ENV=prod` for production) is for testing. [docs/operations/deploy.md](docs/operations/deploy.md) has the details and the one-time setup.
+`infra/` defines the Lambda function, its Function URL, its log group and two alarms. The function grants the site's role permission to call the URL. Dev and production each use their own inputs in `infra/environments/`.
+
+On every pull request, [CI](.github/workflows/ci.yml) runs separate jobs for Go, the collector, the archive worker image and infrastructure without AWS access. `Deploy` builds `main`, applies dev, then applies production once Craig approves it in GitHub. A one-time manual apply of `infra/bootstrap` creates the deploy roles. On a computer, `task infra:plan` (`ENV=prod` for production) is for testing. [docs/operations/deploy.md](docs/operations/deploy.md) has the details and the one-time setup.
 
 ## Contributing
 
