@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -29,15 +30,20 @@ type fakeLists struct {
 	mu    sync.Mutex
 	calls int
 	fail  error
+	hang  bool
 	delay time.Duration
 	teams []Listed
 }
 
-func (f *fakeLists) TeamList(context.Context) ([]Listed, error) {
+func (f *fakeLists) TeamList(ctx context.Context) ([]Listed, error) {
 	time.Sleep(f.delay)
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls++
+	f.mu.Unlock()
+	if f.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if f.fail != nil {
 		return nil, f.fail
 	}
@@ -171,9 +177,68 @@ func TestDirectoryRefreshesAfterTTLAndServesStaleOnFailure(t *testing.T) {
 	}
 
 	lists.fail = nil
+	if _, err := d.Divisions(ctx); err != nil || lists.count() != 2 {
+		t.Fatalf("retried immediately: %v, %d calls", err, lists.count())
+	}
+	*now = now.Add(time.Minute)
 	if _, err := d.Divisions(ctx); err != nil || lists.count() != 3 {
 		t.Fatalf("failed refresh was not retried: %v, %d calls", err, lists.count())
 	}
+}
+
+func TestDirectoryBoundsRefreshAndRetriesOneMinuteAfterFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lists := &fakeLists{teams: []Listed{{TeamSummary: rovers}}}
+		var logs bytes.Buffer
+		d := NewSearchDirectory(lists, slog.New(slog.NewJSONHandler(&logs, nil)))
+		var age time.Duration
+		d.Now = func() time.Time { return time.Now().Add(age) }
+
+		const siteTimeout = 7 * time.Second
+		search := func(want TeamSummary, wait time.Duration, calls int) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), siteTimeout)
+			defer cancel()
+			start := time.Now()
+			got, err := d.SearchTeams(ctx, "rovers")
+			if err != nil || !slices.Equal(got, []TeamSummary{want}) {
+				t.Errorf("search = %+v, %v, want %+v", got, err, want)
+			}
+			if elapsed := time.Since(start); elapsed != wait || lists.count() != calls {
+				t.Errorf("search took %v, %d reads, want %v, %d reads", elapsed, lists.count(), wait, calls)
+			}
+		}
+
+		search(rovers, 0, 1)
+		age = time.Hour
+		lists.hang = true
+		search(rovers, 3*time.Second, 2)
+		search(rovers, 0, 2)
+		age += 59 * time.Second
+		search(rovers, 0, 2)
+		if strings.Count(logs.String(), `"msg":"directory_stale"`) != 1 {
+			t.Errorf("want one directory_stale line, got %s", logs.String())
+		}
+
+		age += time.Second
+		lists.hang = false
+		lists.teams = []Listed{{TeamSummary: rovers175}}
+		search(rovers175, 0, 3)
+		search(rovers175, 0, 3)
+	})
+}
+
+func TestDirectoryFirstReadGetsTheFullDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDir(&fakeLists{hang: true})
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := d.SearchTeams(ctx, "rovers")
+		if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed != 8*time.Second {
+			t.Fatalf("first read took %v, err = %v", elapsed, err)
+		}
+	})
 }
 
 // An empty Team list is the league failing without saying so: the last list
