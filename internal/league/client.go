@@ -61,18 +61,29 @@ type teamResponse struct {
 	Games []struct {
 		UGameID           flexString `json:"UGameID"`
 		GameID            flexString `json:"game_id"`
-		SchedGameDateTime string     `json:"SchedGameDateTime"`
+		SchedGameDateTime wireString `json:"SchedGameDateTime"`
 		FieldName         string     `json:"field_name"`
 		Field             flexString `json:"Field"`
 		HomeTeam          struct {
 			UTeamID  flexString `json:"UTeamID"`
-			TeamName string     `json:"team_name"`
+			TeamName wireString `json:"team_name"`
 		} `json:"home_team"`
 		VisitorTeam struct {
 			UTeamID  flexString `json:"UTeamID"`
-			TeamName string     `json:"team_name"`
+			TeamName wireString `json:"team_name"`
 		} `json:"visitor_team"`
 	} `json:"games"`
+}
+
+// wireString distinguishes a missing key from an empty string or null.
+type wireString struct {
+	value   string
+	present bool
+}
+
+func (s *wireString) UnmarshalJSON(b []byte) error {
+	s.present = true
+	return json.Unmarshal(b, &s.value)
 }
 
 // flexString reads a JSON string, number or null as a string.
@@ -154,13 +165,18 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 	if s := string(body.Team.Season); s != "" && s != "0" {
 		team.Season = s
 	}
+	var sawTime, sawHomeName, sawVisitorName bool
 	for _, g := range body.Games {
+		sawTime = sawTime || g.SchedGameDateTime.present
+		sawHomeName = sawHomeName || g.HomeTeam.TeamName.present
+		sawVisitorName = sawVisitorName || g.VisitorTeam.TeamName.present
+
 		// A row with no time, no field or no opponent yet is a game the
 		// league has not scheduled; it is left out, as soccer_scraper left it
 		// out. A row that has a time this code cannot read is different: the
 		// league changed shape, and dropping that game would read as "game
 		// cancelled" to every subscribed calendar. That is an outage.
-		if g.SchedGameDateTime == "" || g.HomeTeam.TeamName == "" || g.VisitorTeam.TeamName == "" {
+		if g.SchedGameDateTime.value == "" || g.HomeTeam.TeamName.value == "" || g.VisitorTeam.TeamName.value == "" {
 			continue
 		}
 		// Prefer the field's name, falling back to its number. A numbered
@@ -180,7 +196,7 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 		if field == "" {
 			continue
 		}
-		start, err := ParseLeagueTime(g.SchedGameDateTime)
+		start, err := ParseLeagueTime(g.SchedGameDateTime.value)
 		if err != nil {
 			return Team{}, fmt.Errorf("%w: team %s game %q: %v", ErrUnavailable, id, string(g.GameID), err)
 		}
@@ -192,11 +208,14 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 			ID:     gameID,
 			Start:  start,
 			Field:  field,
-			Home:   g.HomeTeam.TeamName,
-			Away:   g.VisitorTeam.TeamName,
+			Home:   g.HomeTeam.TeamName.value,
+			Away:   g.VisitorTeam.TeamName.value,
 			HomeID: strings.TrimSpace(string(g.HomeTeam.UTeamID)),
 			AwayID: strings.TrimSpace(string(g.VisitorTeam.UTeamID)),
 		})
+	}
+	if len(body.Games) > 0 && (!sawTime || !sawHomeName || !sawVisitorName) {
+		return Team{}, fmt.Errorf("%w: team %s: a required key is missing from every game", ErrUnavailable, id)
 	}
 	return team, nil
 }
