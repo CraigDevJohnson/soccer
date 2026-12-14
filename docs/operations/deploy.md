@@ -10,7 +10,7 @@ The historical archive uses its own state, roles and protected workflows. See th
 
 ## How a change gets deployed
 
-**On a pull request,** the `CI` workflow runs `task ci`: gofmt, vet, the Go tests, the Lambda build, and the OpenTofu checks for both roots against a mocked provider. It has no secrets and no cloud role, so it cannot touch AWS. Nothing is planned on a pull request.
+**On a pull request,** [CI](../../.github/workflows/ci.yml) runs separate jobs. The Go job checks formatting, runs vet and tests, and builds the Lambda zip. Two Collector jobs run the tests on Python 3.11 and 3.15. Another job builds the archive worker image. Infrastructure runs `task infra:check` against mock providers in all three OpenTofu roots (`infra/`, `infra/bootstrap` and `infra/archive`). These jobs need no AWS credentials.
 
 **On `main`,** a push that changes a [Deploy path](../../.github/workflows/deploy.yml) normally starts `Deploy`. These paths include the Go code, `go.mod`, `go.sum`, calendar infrastructure, `scripts/smoke.sh`, `Taskfile.yaml` and Deploy itself. Infrastructure tests, bootstrap, archive infrastructure and archive environment inputs are excluded. A change to docs alone deploys nothing.
 
@@ -215,7 +215,11 @@ Lambda stays well inside the free tier at this use. The two alarms are about $0.
 
 ## Evidence limits
 
-`task ci` runs the Go tests and the OpenTofu tests against a mocked provider: names, the IAM-only URL, the two permissions, the logs-only policy, the environment, the alarms, the input checks, and the deploy roles' trust and policy. None of it calls AWS, so whether the deploy role's policy covers every call an apply makes is proven against AWS only by use: the reads by the first `Deploy` run of each environment after the policy changes ([Changing the deploy roles](#changing-the-deploy-roles)), and each write by the first apply that makes that call. A missing permission fails that plan or apply with `AccessDenied`, naming the action. A plan that fails changes nothing; an apply that fails part-way keeps what it changed before the error, and the next run after the fix finishes the rest. The alarm limit rests on AWS's description of `cloudwatch:AlarmActions`, the actions an alarm may take when its state changes; whether it also covers an alarm's OK and insufficient-data actions is what `Check alarm guard` tests, and until a run of it passes, that is unproven. The smoke test proves the site reaches the backend and that unsigned calls are refused, not that the league answers.
+`task ci` runs the Go and collector tests and checks all three OpenTofu roots offline. The mocked tests cover resource names, the signed Function URL, role permissions and trust, environment settings, alarms and inputs. After [changing the deploy roles](#changing-the-deploy-roles), the next `Deploy` plan in each environment tests the AWS reads. Each write is tested when an apply first makes that call. A missing permission fails the plan or apply with `AccessDenied`, naming the action. A failed plan changes nothing. A failed apply keeps any changes already made, and the next run after the fix finishes the rest.
+
+The [2026-10-19 alarm guard run](https://github.com/CraigDevJohnson/soccer/actions/runs/39203644379) passed. The dev deploy role rejected the decoy topic in OK and insufficient-data actions, including an OK action with no alarm action. See [Checking the alarm guard](#checking-the-alarm-guard) for the controls.
+
+The smoke test verifies that the site reaches the backend and that the backend refuses unsigned calls. It does not contact the league.
 
 When the shared alarm fires, check `/aws/lambda/soccer-<env>-server` for the alarm's five-minute window. A `league_unavailable` message points to the league. An `ERROR` line identifies a backend failure such as `panic`, `unexpected` or `render calendar`.
 
