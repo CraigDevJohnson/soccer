@@ -172,6 +172,49 @@ func TestTeamWithAnUnreadableGameTimeIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestTeamRequiredGameKeys(t *testing.T) {
+	const (
+		noTime    = `{"Field":1,"home_team":{"team_name":"A"},"visitor_team":{"team_name":"B"}}`
+		noHome    = `{"Field":1,"SchedGameDateTime":"2026-10-14T19:15:00Z","home_team":{},"visitor_team":{"team_name":"B"}}`
+		noVisitor = `{"Field":1,"SchedGameDateTime":"2026-10-14T19:15:00Z","home_team":{"team_name":"A"},"visitor_team":{}}`
+		scheduled = `{"UGameID":42,"Field":1,"SchedGameDateTime":"2026-10-21T19:15:00Z","home_team":{"team_name":"A"},"visitor_team":{"team_name":"B"}}`
+	)
+	tests := []struct {
+		name    string
+		rows    string
+		wantErr error
+		wantIDs []string
+	}{
+		{"missing SchedGameDateTime", noTime + "," + noTime, ErrUnavailable, nil},
+		{"missing home_team.team_name", noHome + "," + noHome, ErrUnavailable, nil},
+		{"missing visitor_team.team_name", noVisitor + "," + noVisitor, ErrUnavailable, nil},
+		{"no games", "", nil, nil},
+		{"empty values", `{"Field":1,"SchedGameDateTime":"","home_team":{"team_name":""},"visitor_team":{"team_name":""}}`, nil, nil},
+		{"null values", `{"Field":1,"SchedGameDateTime":null,"home_team":{"team_name":null},"visitor_team":{"team_name":null}}`, nil, nil},
+		{"keys split across rows", noTime + "," + noHome + "," + noVisitor, nil, nil},
+		{"partial and scheduled", noTime + "," + scheduled, nil, []string{"42"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := serve(t, http.StatusOK, `{"team":{"team_name":"A"},"games":[`+tt.rows+`]}`)
+			team, err := c.Team(context.Background(), "123456")
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			var ids []string
+			for _, game := range team.Games {
+				ids = append(ids, game.ID)
+			}
+			if !slices.Equal(ids, tt.wantIDs) {
+				t.Fatalf("game IDs = %q, want %q", ids, tt.wantIDs)
+			}
+		})
+	}
+}
+
 func TestTeamErrors(t *testing.T) {
 	tests := []struct {
 		name   string
