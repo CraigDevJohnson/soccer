@@ -60,6 +60,27 @@ type Game struct {
 	Away   string    `json:"away"`
 	HomeID string    `json:"home_id,omitempty"`
 	AwayID string    `json:"away_id,omitempty"`
+	Result Result    `json:"-"`
+}
+
+// Result holds a Home-Away score or the league's own text. The zero value
+// means no result, distinct from a score of 0-0.
+type Result struct {
+	Score *Score
+	Text  string
+}
+
+// Score keeps goals in the order sent by the league.
+type Score struct {
+	Home, Away int
+}
+
+// Goals returns the goals in the requested order.
+func (s Score) Goals(awayFirst bool) (int, int) {
+	if awayFirst {
+		return s.Away, s.Home
+	}
+	return s.Home, s.Away
 }
 
 // TeamSummary is a Team as a search or a division lists it, without games.

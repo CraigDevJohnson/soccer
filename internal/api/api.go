@@ -102,9 +102,17 @@ func (h *Handler) searchTeams(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"teams": nonNil(teams)})
 }
 
-// GET /teams/{teamID}: one Team and its games, remaining ones marked.
+// GET /teams/{teamID} is the only route with a Team's own result.
 func (h *Handler) team(w http.ResponseWriter, r *http.Request) {
-	h.writeSchedule(w, r, []string{chi.URLParam(r, "teamID")})
+	s, ok := h.wholeSchedule(w, r, []string{chi.URLParam(r, "teamID")})
+	if !ok {
+		return
+	}
+	for i := range s.Games {
+		g := &s.Games[i]
+		g.TeamResult = g.ResultForTeam()
+	}
+	writeJSON(w, http.StatusOK, s)
 }
 
 // GET /teams/{teamID}/next: the Team in the next Session with this Team's
@@ -125,11 +133,7 @@ func (h *Handler) nextSession(w http.ResponseWriter, r *http.Request) {
 
 // GET /schedule?team=123456&team=654321: several Teams combined.
 func (h *Handler) schedule(w http.ResponseWriter, r *http.Request) {
-	h.writeSchedule(w, r, r.URL.Query()["team"])
-}
-
-func (h *Handler) writeSchedule(w http.ResponseWriter, r *http.Request, ids []string) {
-	s, err := schedule.Combine(r.Context(), h.Teams, ids, h.now())
+	s, err := schedule.Combine(r.Context(), h.Teams, r.URL.Query()["team"], h.now())
 	if err != nil {
 		h.scheduleError(w, err)
 		return
@@ -320,19 +324,14 @@ func (h *Handler) render(s schedule.Schedule, sel schedule.Selection, name strin
 	return calendar.Write(calendar.Calendar{Name: name, Events: calendarEvents(s, sel), Notices: notices}, h.now())
 }
 
-// calendarEvents are the chosen games, each with the calendar's own Team that plays
-// in it.
 func calendarEvents(s schedule.Schedule, sel schedule.Selection) []calendar.Event {
 	chosen := sel.Chosen(s.Games)
-	names := make(map[string]string, len(s.Teams))
-	for _, t := range s.Teams {
-		names[t.ID] = t.Name
-	}
 	events := make([]calendar.Event, len(chosen))
 	for i, g := range chosen {
 		events[i] = calendar.Event{
 			GameID: g.ID, Start: g.Start, End: g.End, Field: g.Field,
-			Home: g.Home, Away: g.Away, Team: ownTeam(g, names),
+			Home: g.Home, Away: g.Away, Result: g.Result,
+			TeamIsAway: g.Side == schedule.Away,
 		}
 	}
 	return events
@@ -345,25 +344,6 @@ func teamsCalendarName(s schedule.Schedule) string {
 		return name
 	}
 	return "Soccer"
-}
-
-// ownTeam names the calendar's Team that plays in g, so its title can put
-// that Team first: the side whose Team ID the league gave, or, when the
-// league named no sides, the Team's own name for the calendar to match.
-// When the game is between two of the calendar's Teams, or none, it is "",
-// and the title keeps Home vs Away.
-func ownTeam(g schedule.Game, names map[string]string) string {
-	if len(g.TeamIDs) != 1 {
-		return ""
-	}
-	id := g.TeamIDs[0]
-	switch {
-	case g.HomeID != "" && id == g.HomeID:
-		return g.Home
-	case g.AwayID != "" && id == g.AwayID:
-		return g.Away
-	}
-	return names[id]
 }
 
 func teamNames(s schedule.Schedule) []string {

@@ -12,7 +12,7 @@ func TestGoogleEvents(t *testing.T) {
 	denver, _ := time.LoadLocation(TimezoneName)
 	start := time.Date(2026, 11, 2, 19, 15, 0, 0, denver)
 	got := GoogleEvents([]Event{
-		{GameID: "123456", Start: start, End: start.Add(45 * time.Minute), Field: "3", Home: "KICKERS", Away: "ROVERS", Team: "ROVERS"},
+		{GameID: "123456", Start: start, End: start.Add(45 * time.Minute), Field: "3", Home: "KICKERS", Away: "ROVERS", TeamIsAway: true},
 		{GameID: "20261108T1830-North Court", Start: time.Date(2026, 11, 9, 1, 30, 0, 0, time.UTC), End: time.Date(2026, 11, 9, 2, 15, 0, 0, time.UTC), Field: "North Court", Home: "OWLS", Away: "ROVERS"},
 	})
 	b, _ := json.Marshal(got[0])

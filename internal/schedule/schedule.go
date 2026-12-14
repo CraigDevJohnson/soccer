@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -67,6 +68,58 @@ type Game struct {
 	AwayID    string    `json:"away_id,omitempty"`
 	TeamIDs   []string  `json:"team_ids"`
 	Remaining bool      `json:"remaining"`
+
+	Side       Side          `json:"-"`
+	Result     league.Result `json:"-"`
+	TeamResult *TeamResult   `json:"result,omitempty"`
+}
+
+// TeamResult reports the requested Team's goals first.
+type TeamResult struct {
+	For     int    `json:"for"`
+	Against int    `json:"against"`
+	Outcome string `json:"outcome"`
+}
+
+// Side identifies the chosen Team when exactly one side belongs to it.
+type Side uint8
+
+const (
+	NoSide Side = iota
+	Home
+	Away
+)
+
+func teamSide(t league.Team, g league.Game) Side {
+	home, away := g.HomeID != "" && t.ID == g.HomeID, g.AwayID != "" && t.ID == g.AwayID
+	if !home && !away {
+		name := strings.TrimSpace(t.Name)
+		home = name != "" && strings.EqualFold(name, strings.TrimSpace(g.Home))
+		away = name != "" && strings.EqualFold(name, strings.TrimSpace(g.Away))
+	}
+	switch {
+	case home == away:
+		return NoSide
+	case away:
+		return Away
+	default:
+		return Home
+	}
+}
+
+// ResultForTeam gives the score from the chosen Team's point of view.
+func (g Game) ResultForTeam() *TeamResult {
+	if g.Result.Score == nil || g.Side == NoSide {
+		return nil
+	}
+	forTeam, against := g.Result.Score.Goals(g.Side == Away)
+	outcome := "drew"
+	if forTeam > against {
+		outcome = "won"
+	} else if forTeam < against {
+		outcome = "lost"
+	}
+	return &TeamResult{For: forTeam, Against: against, Outcome: outcome}
 }
 
 // Schedule is several Teams' games combined, in start order.
@@ -168,10 +221,11 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 			key := gameKey(lg)
 			if j, ok := byKey[key]; ok {
 				s.Games[j].TeamIDs = append(s.Games[j].TeamIDs, t.ID)
+				s.Games[j].Side = NoSide
 				continue
 			}
 			byKey[key] = len(s.Games)
-			s.Games = append(s.Games, Game{
+			game := Game{
 				ID:        key,
 				Start:     lg.Start,
 				End:       lg.Start.Add(GameLength),
@@ -182,7 +236,12 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 				AwayID:    lg.AwayID,
 				TeamIDs:   []string{t.ID},
 				Remaining: !lg.Start.Before(now),
-			})
+				Side:      teamSide(t, lg),
+			}
+			if !game.Remaining {
+				game.Result = lg.Result
+			}
+			s.Games = append(s.Games, game)
 		}
 	}
 	if len(s.Teams) == 0 {
