@@ -121,8 +121,11 @@ run "alarms_notify_the_alerts_topic" {
   command = plan
 
   assert {
-    condition     = aws_cloudwatch_log_metric_filter.league_unavailable.pattern == "{ $.msg = \"league_unavailable\" }" && aws_cloudwatch_log_metric_filter.league_unavailable.log_group_name == "/aws/lambda/soccer-dev-server"
-    error_message = "The filter counts the code's league_unavailable log lines (slog JSON, key msg)."
+    condition = (
+      aws_cloudwatch_log_metric_filter.league_unavailable.pattern == "{ $.msg = \"league_unavailable\" || $.level = \"ERROR\" }" &&
+      aws_cloudwatch_log_metric_filter.league_unavailable.log_group_name == "/aws/lambda/soccer-dev-server"
+    )
+    error_message = "The backend log filter must count league_unavailable messages and ERROR entries."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.league_unavailable.namespace == "Soccer/Backend/dev" && aws_cloudwatch_metric_alarm.league_unavailable.metric_name == "LeagueUnavailable"
