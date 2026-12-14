@@ -398,6 +398,9 @@ func (c *Client) searchTeams(ctx context.Context, prefix string) ([]listedTeam, 
 	}
 	var rows []listedTeam
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&rows); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: decoding team list %q: %v", ErrUnavailable, prefix, err)
 	}
 	return rows, nil

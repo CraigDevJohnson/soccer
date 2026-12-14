@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-14
 
+- Team searches and division browsing wait at most three seconds for a refresh. If the league times out or returns an error, the last Team list serves immediately for the next minute.
 - When the league posts a final score, calendar titles show the chosen Team's goals first. Descriptions keep Home first. `GET /teams/{teamID}` includes the score and outcome for that Team.
 - A daily check starts Deploy for missed auto-merges. Weekly and manual Security runs flag newer stable Go patches for the pinned minor.
 - The league outage alarm now also emails Craig when the backend returns HTTP 500.

@@ -21,6 +21,9 @@ const (
 	EmptyListTTL = 5 * time.Minute
 	// MaxSearchResults caps a name search.
 	MaxSearchResults = 50
+
+	listRefreshBudget = 3 * time.Second
+	listRetryDelay    = time.Minute
 )
 
 // SearchDirectory is the Directory built from the league's Team list, which
@@ -110,19 +113,26 @@ func (d *SearchDirectory) Listed(ctx context.Context) ([]Listed, error) {
 // a warning line says so, since every search would otherwise come back
 // empty for an hour with nothing in the logs.
 func (d *SearchDirectory) current(ctx context.Context) (*index, error) {
-	now := time.Now()
-	if d.Now != nil {
-		now = d.Now()
+	clock := d.Now
+	if clock == nil {
+		clock = time.Now
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.index != nil && now.Before(d.next) {
-		return d.index, nil
+	now := clock()
+	if d.index != nil {
+		if now.Before(d.next) {
+			return d.index, nil
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, listRefreshBudget)
+		defer cancel()
 	}
 	listed, err := d.Lists.TeamList(ctx)
 	switch {
 	case err != nil:
 		if d.index != nil && !errors.Is(err, context.Canceled) {
+			d.next = clock().Add(listRetryDelay)
 			d.warn("directory_stale", "err", err, "listed", d.listed)
 			return d.index, nil
 		}
