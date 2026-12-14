@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -510,6 +511,28 @@ func TestTeamListWithNoTeamsAnywhereIsEmpty(t *testing.T) {
 	}
 	if n := len(queries()); n != 1+len(sweepPrefixes) {
 		t.Fatalf("%d queries, want the wildcard and the sweep", n)
+	}
+}
+
+type interruptedList struct{ cancel context.CancelFunc }
+
+func (l interruptedList) RoundTrip(*http.Request) (*http.Response, error) {
+	body := io.MultiReader(strings.NewReader("["), l)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+}
+
+func (l interruptedList) Read([]byte) (int, error) {
+	l.cancel()
+	return 0, context.Canceled
+}
+
+func TestTeamListCanceledDuringRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := NewClient("https://league.invalid")
+	c.HTTP.Transport = interruptedList{cancel}
+	if _, err := c.TeamList(ctx); !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("canceled during body read: %v", err)
 	}
 }
 
