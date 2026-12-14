@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-14
 
+- A daily check starts Deploy for missed auto-merges. Weekly and manual Security runs flag newer stable Go patches for the pinned minor.
 - The league outage alarm now also emails Craig when the backend returns HTTP 500.
 - Session links, Member links and downloads return 503 if the league omits the same required key from every game row for a Team. This keeps calendar apps from deleting games.
 

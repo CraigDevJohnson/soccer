@@ -1,0 +1,58 @@
+name: Deploy catch-up
+
+on:
+  schedule:
+    - cron: "17 14 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-catch-up-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare deployed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dispatch: ${{ steps.compare.outputs.dispatch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare Deploy paths
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deploy_catch_up.py
+
+  dispatch:
+    name: Start Deploy on main
+    needs: check
+    if: >-
+      github.event_name == 'schedule' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check.outputs.dispatch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch Deploy if main still matches the check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::warning::main moved during the check. Skipping dispatch."
+            exit 0
+          fi
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main
