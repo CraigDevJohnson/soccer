@@ -3,6 +3,7 @@
 package schedule
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 	"github.com/CraigDevJohnson/soccer/internal/league"
 )
 
-// GameLength is how long every Boise game slot lasts.
+// GameLength is the fallback when the division gives no game length.
 const GameLength = 45 * time.Minute
 
 // MaxTeams caps how many Teams one calendar combines.
@@ -69,9 +70,33 @@ type Game struct {
 	TeamIDs   []string  `json:"team_ids"`
 	Remaining bool      `json:"remaining"`
 
+	DivisionID string        `json:"-"`
 	Side       Side          `json:"-"`
 	Result     league.Result `json:"-"`
 	TeamResult *TeamResult   `json:"result,omitempty"`
+}
+
+func (g Game) sharedDivision(t league.Team, row league.Game) string {
+	division := strings.TrimSpace(t.Division.ID)
+	if division == "" || g.DivisionID == "" || division == g.DivisionID {
+		return cmp.Or(g.DivisionID, division)
+	}
+	first := g.TeamIDs[0]
+	home, away := cmp.Or(g.HomeID, row.HomeID), cmp.Or(g.AwayID, row.AwayID)
+	switch {
+	case home == t.ID || away == first:
+		return division
+	case home == first || away == t.ID:
+		return g.DivisionID
+	}
+	side := teamSide(t, row)
+	if side == g.Side {
+		return min(division, g.DivisionID)
+	}
+	if side == Home || g.Side == Away {
+		return division
+	}
+	return g.DivisionID
 }
 
 // TeamResult reports the requested Team's goals first.
@@ -217,11 +242,14 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 			continue
 		}
 		s.Teams = append(s.Teams, Team{ID: t.ID, Name: t.Name, Division: t.Division, Season: t.Season})
+		division := strings.TrimSpace(t.Division.ID)
 		for _, lg := range t.Games {
 			key := gameKey(lg)
 			if j, ok := byKey[key]; ok {
-				s.Games[j].TeamIDs = append(s.Games[j].TeamIDs, t.ID)
-				s.Games[j].Side = NoSide
+				g := &s.Games[j]
+				g.DivisionID = g.sharedDivision(t, lg)
+				g.TeamIDs = append(g.TeamIDs, t.ID)
+				g.Side = NoSide
 				continue
 			}
 			byKey[key] = len(s.Games)
@@ -236,7 +264,9 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 				AwayID:    lg.AwayID,
 				TeamIDs:   []string{t.ID},
 				Remaining: !lg.Start.Before(now),
-				Side:      teamSide(t, lg),
+
+				DivisionID: division,
+				Side:       teamSide(t, lg),
 			}
 			if !game.Remaining {
 				game.Result = lg.Result

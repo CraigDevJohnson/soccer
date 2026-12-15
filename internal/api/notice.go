@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -23,82 +22,123 @@ import (
 // game is the end.
 const quietAfter = 8 * 24 * time.Hour
 
-// noticeBudget bounds the division lookups for the notices. The site gives
-// up on the backend after 7 seconds, so a slow league leaves notices out
-// this time rather than making the whole calendar late.
-const noticeBudget = 3 * time.Second
+// The Lobby stops waiting a second before the backend deadline. Leave
+// another second to write the calendar if the league is slow.
+const (
+	divisionBudget   = 3 * time.Second
+	divisionHeadroom = 2 * time.Second
+)
 
-// noticeHeadroom is how long before the request's own deadline the
-// division lookups stop, however much of noticeBudget is left. The site
-// gives up a second before that deadline, and the calendar still has to be
-// written and sent, so a slow Team read leaves less time for the notices.
-const noticeHeadroom = 2 * time.Second
+type divisionFacts struct {
+	found  map[string]league.DivisionSeason
+	failed map[string]error
+}
 
-// sessionNotices returns one notice for each Team of ids whose Session is
-// over, in Team order. A Session link is good for one Session: the
-// notice says so and links to the site's Let's Plan Soccer page with ids as
-// "after", where the person can add next Session's Teams and get a new link.
-// The link itself never follows a Team into its next Session.
-//
-// For a Member link (member), ids are each Remembered team's newest Team ID:
-// its other one is the Session before by definition, so it never gets a
-// notice. Its notice says that next Session's Team, picked on the page,
-// joins this same calendar.
-//
-// A Team whose calendar also holds a Team by the same name in a later
-// Session gets no notice and is not passed on as "after": the calendar does
-// get next Session's games, from that Team, and the person chose it already.
-//
-// A division is looked up only once every game a Team has is past, each
-// division once, at most four at a time, within noticeBudget and ending
-// noticeHeadroom before the request's deadline. A division already cached
-// still answers when that time is up. When the
-// lookup fails the notice is left out this time and a later fetch adds it;
-// the calendar still answers, since its games are all there.
-func (h *Handler) sessionNotices(ctx context.Context, s schedule.Schedule, ids []string, member bool) []calendar.Notice {
-	page := h.soccerPage()
-	if page == "" || h.Divisions == nil {
-		return nil
+func (d divisionFacts) setEnds(games []schedule.Game) {
+	for i, g := range games {
+		if length := d.found[g.DivisionID].GameLength; length > 0 {
+			games[i].End = g.Start.Add(length)
+		}
 	}
-	now := h.now()
-	var after []string
+}
+
+func (h *Handler) setGameEnds(ctx context.Context, games []schedule.Game, checks ...noticeCheck) divisionFacts {
+	if h.Divisions == nil {
+		return divisionFacts{}
+	}
+	var ids []string
+	add := func(id string) {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, g := range games {
+		add(g.DivisionID)
+	}
+	for _, c := range checks {
+		add(c.team.Division.ID)
+		for _, g := range c.games {
+			add(g.DivisionID)
+		}
+	}
+	if len(ids) == 0 {
+		return divisionFacts{}
+	}
+	facts := h.lookUpDivisions(ctx, ids)
+	facts.setEnds(games)
+	for _, c := range checks {
+		facts.setEnds(c.games)
+	}
+	return facts
+}
+
+type noticeCheck struct {
+	team  schedule.Team
+	games []schedule.Game
+}
+
+func noticeCandidates(s schedule.Schedule, ids []string) (after []string, checks []noticeCheck) {
 	for _, id := range ids {
 		i := slices.IndexFunc(s.Teams, func(t schedule.Team) bool { return t.ID == id })
 		if i < 0 || !laterInLink(s.Teams[i], s.Teams) {
 			after = append(after, id)
 		}
 	}
-	nextURL := page + "?" + url.Values{"after": after}.Encode()
-
-	var ended []schedule.Team
-	games := map[string][]schedule.Game{}
-	var divisionIDs []string
 	for _, t := range s.Teams {
-		if !slices.Contains(ids, t.ID) || laterInLink(t, s.Teams) {
+		t.Division.ID = strings.TrimSpace(t.Division.ID)
+		if t.Division.ID == "" || !slices.Contains(after, t.ID) {
 			continue
 		}
+		var games []schedule.Game
 		for _, g := range s.Games {
-			if slices.Contains(g.TeamIDs, t.ID) {
-				games[t.ID] = append(games[t.ID], g)
+			if !slices.Contains(g.TeamIDs, t.ID) {
+				continue
 			}
+			if g.Remaining {
+				games = nil
+				break
+			}
+			games = append(games, g)
 		}
-		if !allPast(games[t.ID], now) {
-			continue
-		}
-		ended = append(ended, t)
-		if !slices.Contains(divisionIDs, t.Division.ID) {
-			divisionIDs = append(divisionIDs, t.Division.ID)
+		if len(games) > 0 {
+			checks = append(checks, noticeCheck{team: t, games: games})
 		}
 	}
-	divisions := h.lookUpDivisions(ctx, divisionIDs)
+	return after, checks
+}
 
+func (h *Handler) renderWithNotices(ctx context.Context, s schedule.Schedule, sel schedule.Selection, name string, ids []string, member bool) (string, error) {
+	page := h.soccerPage()
+	var after []string
+	var checks []noticeCheck
+	if page != "" && h.Divisions != nil {
+		after, checks = noticeCandidates(s, ids)
+	}
+	chosen := sel.Chosen(s.Games)
+	facts := h.setGameEnds(ctx, chosen, checks...)
+	now := h.now()
 	var notices []calendar.Notice
-	for _, t := range ended {
-		ds, ok := divisions[t.Division.ID]
+	if len(checks) > 0 && ctx.Err() == nil {
+		nextURL := page + "?" + url.Values{"after": after}.Encode()
+		notices = h.sessionNotices(checks, facts, nextURL, member, now)
+	}
+	return calendar.Write(calendar.Calendar{Name: name, Events: calendarEvents(chosen), Notices: notices}, now)
+}
+
+func (h *Handler) sessionNotices(checks []noticeCheck, divisions divisionFacts, nextURL string, member bool, now time.Time) []calendar.Notice {
+	var notices []calendar.Notice
+	for _, c := range checks {
+		t := c.team
+		id := t.Division.ID
+		ds, ok := divisions.found[id]
 		if !ok {
+			if err := divisions.failed[id]; err != nil && allPast(c.games, now) {
+				h.Log.Warn("session_over_check_failed", "division", id, "err", err)
+				delete(divisions.failed, id)
+			}
 			continue
 		}
-		day, over := sessionOver(games[t.ID], ds, now)
+		day, over := sessionOver(c.games, ds, now)
 		if !over {
 			continue
 		}
@@ -120,14 +160,12 @@ func (h *Handler) sessionNotices(ctx context.Context, s schedule.Schedule, ids [
 	return notices
 }
 
-// lookUpDivisions returns the divisions the league answered for, by ID,
-// leaving out (with a warning line) any it failed for.
-func (h *Handler) lookUpDivisions(ctx context.Context, ids []string) map[string]league.DivisionSeason {
-	until := time.Now().Add(noticeBudget)
-	if d, ok := ctx.Deadline(); ok && d.Add(-noticeHeadroom).Before(until) {
-		until = d.Add(-noticeHeadroom)
+func (h *Handler) lookUpDivisions(ctx context.Context, ids []string) divisionFacts {
+	until := time.Now().Add(divisionBudget)
+	if d, ok := ctx.Deadline(); ok && d.Add(-divisionHeadroom).Before(until) {
+		until = d.Add(-divisionHeadroom)
 	}
-	ctx, cancel := context.WithDeadline(ctx, until)
+	upstreamCtx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 	found := make([]league.DivisionSeason, len(ids))
 	errs := make([]error, len(ids))
@@ -142,20 +180,27 @@ func (h *Handler) lookUpDivisions(ctx context.Context, ids []string) map[string]
 					errs[i] = fmt.Errorf("%w: division season %s: panic: %v", league.ErrUnavailable, id, v)
 				}
 			}()
-			found[i], errs[i] = h.Divisions.DivisionSeason(ctx, id)
+			if ctx.Err() == context.Canceled {
+				errs[i] = context.Canceled
+				return nil
+			}
+			found[i], errs[i] = h.Divisions.DivisionSeason(upstreamCtx, id)
 			return nil
 		})
 	}
 	_ = g.Wait()
-	divisions := map[string]league.DivisionSeason{}
+	facts := divisionFacts{found: make(map[string]league.DivisionSeason, len(ids)), failed: map[string]error{}}
 	for i, id := range ids {
-		if errs[i] != nil {
-			h.Log.Warn("session_over_check_failed", "division", id, "err", errs[i])
-			continue
+		switch {
+		case errs[i] != nil:
+			facts.failed[id] = errs[i]
+		case found[i].ID != "" && found[i].ID != id:
+			facts.failed[id] = fmt.Errorf("unexpected division ID")
+		default:
+			facts.found[id] = found[i]
 		}
-		divisions[id] = found[i]
 	}
-	return divisions
+	return facts
 }
 
 // laterInLink reports whether the link already holds t in a later Session:
@@ -185,8 +230,6 @@ func (h *Handler) soccerPage() string {
 	return strings.TrimSuffix(h.LinkBaseURL, "/link/")
 }
 
-// allPast reports whether a Team has games and every one has ended, by the
-// usual game length.
 func allPast(games []schedule.Game, now time.Time) bool {
 	for _, g := range games {
 		if g.End.After(now) {
@@ -210,18 +253,20 @@ func sessionOver(games []schedule.Game, ds league.DivisionSeason, now time.Time)
 	if len(games) == 0 {
 		return time.Time{}, false
 	}
-	length := cmp.Or(ds.GameLength, schedule.GameLength)
-	var last time.Time
+	var last, lastEnd time.Time
 	for _, g := range games {
-		if g.Start.Add(length).After(now) {
+		if g.End.After(now) {
 			return time.Time{}, false
+		}
+		if g.End.After(lastEnd) {
+			lastEnd = g.End
 		}
 		if g.Start.After(last) {
 			last = g.Start
 		}
 	}
 	played := ds.NumGames > 0 && len(games) >= ds.NumGames
-	quietFrom := last.Add(length).Add(quietAfter)
+	quietFrom := lastEnd.Add(quietAfter)
 	quiet := !now.Before(quietFrom)
 	switch {
 	case played:

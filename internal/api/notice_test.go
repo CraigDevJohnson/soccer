@@ -47,6 +47,11 @@ func TestSessionOver(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			for i := range tt.games {
+				if tt.division.GameLength > 0 {
+					tt.games[i].End = tt.games[i].Start.Add(tt.division.GameLength)
+				}
+			}
 			day, over := sessionOver(tt.games, tt.division, tt.now)
 			if over != (tt.day != "") {
 				t.Fatalf("over = %v, want %v", over, tt.day != "")

@@ -28,8 +28,9 @@ import (
 type Handler struct {
 	Teams     league.Teams
 	Directory league.Directory
-	// Divisions tells a Session link when a Team's Session is over; nil
-	// adds no end-of-Session notice.
+	// Divisions supplies game lengths and Session notices. The deadline
+	// bounds upstream reads. A cache can still return fresh entries after
+	// it expires. With nil, games last 45 minutes and links have no notices.
 	Divisions league.DivisionSeasons
 	// Next finds the Team that carries a Team on into the next Session.
 	Next NextFinder
@@ -108,6 +109,7 @@ func (h *Handler) team(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.setGameEnds(r.Context(), s.Games)
 	for i := range s.Games {
 		g := &s.Games[i]
 		g.TeamResult = g.ResultForTeam()
@@ -138,6 +140,7 @@ func (h *Handler) schedule(w http.ResponseWriter, r *http.Request) {
 		h.scheduleError(w, err)
 		return
 	}
+	h.setGameEnds(r.Context(), s.Games)
 	writeJSON(w, http.StatusOK, s)
 }
 
@@ -208,7 +211,9 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := h.render(s, sel, teamsCalendarName(s), nil)
+	chosen := sel.Chosen(s.Games)
+	h.setGameEnds(r.Context(), chosen)
+	body, err := calendar.Write(calendar.Calendar{Name: teamsCalendarName(s), Events: calendarEvents(chosen)}, h.now())
 	if err != nil {
 		h.Log.Error("render calendar", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not build the calendar")
@@ -232,7 +237,9 @@ func (h *Handler) googleEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": calendar.GoogleEvents(calendarEvents(s, sel))})
+	chosen := sel.Chosen(s.Games)
+	h.setGameEnds(r.Context(), chosen)
+	writeJSON(w, http.StatusOK, map[string]any{"events": calendar.GoogleEvents(calendarEvents(chosen))})
 }
 
 // POST /links: a Session link for the chosen games. The Teams are read first
@@ -277,7 +284,7 @@ func (h *Handler) serveLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := h.render(s, sel, teamsCalendarName(s), h.sessionNotices(r.Context(), s, sel.TeamIDs, false))
+	body, err := h.renderWithNotices(r.Context(), s, sel, teamsCalendarName(s), sel.TeamIDs, false)
 	if err != nil {
 		h.Log.Error("render calendar", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not build the calendar")
@@ -320,12 +327,7 @@ func fetchedByCalendarApps(r *http.Request) bool {
 	return false
 }
 
-func (h *Handler) render(s schedule.Schedule, sel schedule.Selection, name string, notices []calendar.Notice) (string, error) {
-	return calendar.Write(calendar.Calendar{Name: name, Events: calendarEvents(s, sel), Notices: notices}, h.now())
-}
-
-func calendarEvents(s schedule.Schedule, sel schedule.Selection) []calendar.Event {
-	chosen := sel.Chosen(s.Games)
+func calendarEvents(chosen []schedule.Game) []calendar.Event {
 	events := make([]calendar.Event, len(chosen))
 	for i, g := range chosen {
 		events[i] = calendar.Event{
