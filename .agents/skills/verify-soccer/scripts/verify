@@ -649,6 +649,7 @@ def run_doctor(run, state):
         told_to = ["fail %s" % p for p in told.get("failing", [])] + [
             "forget %s" % p for p in told.get("forgotten", [])
         ]
+        told_to += ["throttle %s" % p for p in told.get("throttled", [])]
         told_to += ["post %s" % g for g in told.get("posted", [])]
         if told_to:
             detail += "; it is told to: " + ", ".join(told_to)
@@ -685,7 +686,7 @@ def run_doctor(run, state):
         ]
         if not asked:
             detail = "GET %s answered %d without asking this run's stand-in" % (path, status)
-        elif told and (path in told.get("failing", []) or path in told.get("forgotten", [])):
+        elif told and any(path in told.get(key, []) for key in ("failing", "forgotten", "throttled")):
             wired, detail = (
                 True,
                 "GET %s reached the stand-in, which is told not to answer it (%d)" % (path, status),
@@ -1556,7 +1557,7 @@ def cmd_league(args):
     port = (state.get("league") or {}).get("port")
     if not port:
         die("run %s has no league stand-in" % run.id)
-    needs = {"fail": "path", "forget": "path", "post": "game"}
+    needs = {"fail": "path", "forget": "path", "throttle": "path", "post": "game"}
     params = None
     if args.action in needs:
         if not args.value:
@@ -1583,8 +1584,10 @@ def cmd_league(args):
         )
         print(summary)
     shown = [
-        "%s %s" % (word, ", ".join(told[key]) or "nothing")
-        for word, key in (("fails", "failing"), ("forgets", "forgotten"), ("has posted", "posted"))
+        "%s %s" % (word, ", ".join(told.get(key, [])) or "nothing")
+        for word, key in (
+            ("fails", "failing"), ("forgets", "forgotten"), ("throttles", "throttled"), ("has posted", "posted")
+        )
     ]
     print("league stand-in: " + "; ".join(shown))
     return 0
@@ -2365,8 +2368,12 @@ def main(argv=None):
     sub = add("league", "change what the league stand-in answers")
     sub.add_argument(
         "action",
-        choices=["state", "fail", "forget", "post", "heal", "reset"],
-        help="fail PATH: answer 503; forget PATH: answer the league's own not found; post GAME_ID: list a withheld game; heal: stop failing and forgetting; reset: heal and withhold again; state: show",
+        choices=["state", "fail", "forget", "throttle", "post", "heal", "reset"],
+        help=(
+            "fail PATH returns 503. forget PATH returns the league's own not found. "
+            "throttle PATH returns 429 with Retry-After 120. post GAME_ID lists a withheld game. "
+            "heal clears path overrides. reset also withholds games again. state shows current settings."
+        ),
     )
     sub.add_argument("value", nargs="?", help="the league path, such as /teams/654321, or the game id")
     sub.set_defaults(run_command=cmd_league)

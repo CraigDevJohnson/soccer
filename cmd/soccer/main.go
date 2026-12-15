@@ -21,6 +21,7 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
 	client := league.NewClient(os.Getenv("LEAGUE_BASE_URL"))
+	client.Log = log
 	if id := os.Getenv("LEAGUE_FACILITY_ID"); id != "" {
 		client.FacilityID = id
 	}

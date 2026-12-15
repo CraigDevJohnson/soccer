@@ -79,8 +79,7 @@ class League:
                     )
         self.withheld = {str(g["id"]) for g in seed["games"] if g.get("withheld")}
         self.lock = threading.Lock()
-        self.failing = set()
-        self.forgotten = set()
+        self.overrides = {}
         self.posted = set()
         self.requests = 0
         self.log = open(log_path, "a", encoding="utf-8")
@@ -212,10 +211,11 @@ class League:
         if method != "GET":
             return 404, UNKNOWN_ROUTE
         with self.lock:
-            failing = path in self.failing
-            forgotten = path in self.forgotten
+            action = self.overrides.get(path)
             posted = set(self.posted)
-        if failing:
+        if action == "throttle":
+            return 429, {"message": "too many requests"}
+        if action == "fail":
             return 503, {"message": "the stand-in is told to fail this path"}
         if path == "/teams/search_teams":
             name = (query.get("name") or [""])[0]
@@ -225,13 +225,13 @@ class League:
         match = re.fullmatch(r"/teams/([0-9]+)", path)
         if match:
             team = self.teams.get(int(match.group(1)))
-            if team is None or forgotten:
+            if team is None or action == "forget":
                 return 404, {"message": "team not found"}
             return 200, self.team_answer(team, posted)
         match = re.fullmatch(r"/division_seasons/([0-9]+)", path)
         if match:
             division = self.divisions.get(int(match.group(1)))
-            if division is None or forgotten:
+            if division is None or action == "forget":
                 return 404, {"message": "Division Season not found"}
             return 200, self.division_answer(division)
         return 404, UNKNOWN_ROUTE
@@ -251,12 +251,16 @@ class League:
             self.log.flush()
 
     def state(self):
+        def paths(action):
+            return sorted(path for path, rule in self.overrides.items() if rule == action)
+
         return {
             "run_id": self.run_id,
             "pid": os.getpid(),
             "anchor": self.anchor.isoformat(),
-            "failing": sorted(self.failing),
-            "forgotten": sorted(self.forgotten),
+            "failing": paths("fail"),
+            "forgotten": paths("forget"),
+            "throttled": paths("throttle"),
             "posted": sorted(self.posted),
             "requests": self.requests,
         }
@@ -273,18 +277,15 @@ class League:
                 return 200, self.state()
             if method != "POST":
                 return 405, {"error": "this control takes POST"}
-            if action in ("fail", "forget"):
+            if action in ("fail", "forget", "throttle"):
                 target = one("path")
                 if not target.startswith("/"):
                     return 400, {"error": "path must start with /"}
-                keep, drop = (
-                    (self.failing, self.forgotten) if action == "fail" else (self.forgotten, self.failing)
-                )
-                keep.add(target)
-                drop.discard(target)
-            elif action == "heal":
-                self.failing.clear()
-                self.forgotten.clear()
+                self.overrides[target] = action
+            elif action in ("heal", "reset"):
+                self.overrides.clear()
+                if action == "reset":
+                    self.posted.clear()
             elif action == "post":
                 game = one("game")
                 if game not in self.withheld:
@@ -293,10 +294,6 @@ class League:
                         % (game, sorted(self.withheld))
                     }
                 self.posted.add(game)
-            elif action == "reset":
-                self.failing.clear()
-                self.forgotten.clear()
-                self.posted.clear()
             else:
                 return 404, {"error": "no such control"}
             return 200, self.state()
@@ -373,6 +370,8 @@ class Handler(BaseHTTPRequestHandler):
             self.league.record(self.command, parts.path, parts.query, status, self.headers)
         data = json.dumps(body).encode("utf-8")
         self.send_response(status)
+        if status == 429:
+            self.send_header("Retry-After", "120")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

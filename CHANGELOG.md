@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-14
 
+- When the league asks for a pause with `Retry-After` on a 429 or 503 response, the backend waits up to ten minutes before its next league request. Calendar apps still get 503 and keep their last complete copy.
 - Team searches and division browsing wait at most three seconds for a refresh. If the league times out or returns an error, the last Team list serves immediately for the next minute.
 - When the league posts a final score, calendar titles show the chosen Team's goals first. Descriptions keep Home first. `GET /teams/{teamID}` includes the score and outcome for that Team.
 - A daily check starts Deploy for missed auto-merges. Weekly and manual Security runs flag newer stable Go patches for the pinned minor.

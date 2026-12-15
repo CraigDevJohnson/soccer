@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -20,6 +22,8 @@ const (
 	DefaultBaseURL = "https://lps-api-prod.lps-test.com"
 	// DefaultFacilityID is Boise in the league's GET /facilities list.
 	DefaultFacilityID = "4"
+
+	maxRetryAfter = 10 * time.Minute
 )
 
 // Client reads Teams and the Team list from the league's schedule service.
@@ -27,6 +31,11 @@ type Client struct {
 	BaseURL    string
 	FacilityID string
 	HTTP       *http.Client
+	Log        *slog.Logger
+	Now        func() time.Time // nil uses time.Now
+
+	mu      sync.Mutex
+	retryAt time.Time
 }
 
 // NewClient returns a Client for Boise with a 10-second timeout per request.
@@ -259,9 +268,21 @@ func saysMessage(body io.Reader, message string) bool {
 	return strings.EqualFold(strings.TrimSpace(b.Message), message)
 }
 
-// get makes one league request. A caller that went away is not a league
-// outage; anything else that stops the request is.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
+	clock := c.Now
+	if clock == nil {
+		clock = time.Now
+	}
+	c.mu.Lock()
+	retryAt := c.retryAt
+	c.mu.Unlock()
+	if clock().Before(retryAt) {
+		return nil, ErrUnavailable
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
 	if err != nil {
 		return nil, err
@@ -274,7 +295,52 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 		}
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		c.rememberRetryAfter(resp, clock())
+	}
 	return resp, nil
+}
+
+func (c *Client) rememberRetryAfter(resp *http.Response, now time.Time) {
+	values := resp.Header.Values("Retry-After")
+	if len(values) != 1 {
+		return
+	}
+	delay := retryDelay(strings.Trim(values[0], " \t"), now)
+	if delay <= 0 {
+		return
+	}
+	until := now.Add(delay)
+	c.mu.Lock()
+	extended := until.After(c.retryAt)
+	if extended {
+		c.retryAt = until
+	}
+	c.mu.Unlock()
+	if extended && c.Log != nil {
+		c.Log.Warn("league_retry_after", "status", resp.StatusCode, "retry_at", until.UTC())
+	}
+}
+
+func retryDelay(value string, now time.Time) time.Duration {
+	if date, err := http.ParseTime(value); err == nil {
+		// http.ParseTime also accepts fractional seconds and local zones in older dates.
+		if strings.Contains(value, ".") || strings.Count(value, ",") > 1 {
+			return 0
+		}
+		if strings.Contains(value, ",") && !strings.HasSuffix(value, " GMT") {
+			return 0
+		}
+		return min(date.Sub(now), maxRetryAfter)
+	}
+	var delay time.Duration
+	for i := range len(value) {
+		if value[i] < '0' || value[i] > '9' {
+			return 0
+		}
+		delay = min(delay*10+time.Duration(value[i]-'0')*time.Second, maxRetryAfter)
+	}
+	return delay
 }
 
 // listedTeam is one row of the league's Team list, GET
