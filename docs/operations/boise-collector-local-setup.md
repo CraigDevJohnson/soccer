@@ -59,6 +59,21 @@ Do not edit evidence or SQLite records to hide an error. For recovery, copy a tr
 
 The collector retains published standings alongside calculated score audits. It does not claim all-time completeness, infer permanent team identities or reconstruct missing player records. A small successful validation is evidence that collection and recovery work for that sample, not a completed historical backfill.
 
+## Off-Mac copy
+
+On 2026-12-15 we restored a fresh download from private cloud storage. Both coverage reports matched the original.
+
+- Generation ID `8d5bda7676edc40cd80c24d1c98b091e617df9098b58666caa1b787d353b92e0`
+- Bundle SHA-256 `a2bf084940afa58180cd1014d7a4124c7de50578f0e4a4f654322324b36e7445`
+
+Refresh the copy within 30 days of each collection. Keep the previous copy until the new one passes verification.
+
+1. Stop collection and [export and verify a generation](archive-migration.md#freeze-and-restore-a-local-generation).
+2. Copy `archive.tar.gz` and `manifest.json` together to private encrypted storage or a second device.
+3. For cloud storage, confirm both uploads finished and download both files again. A local sync folder alone cannot prove recovery. For a second device, read both files directly from it.
+4. Run `task archive:restore` with the retrieved manifest and a new output directory that does not yet exist. Run `task archive:verify` with the same manifest.
+5. If both commands succeed and report the original generation ID and bundle SHA-256, update the record above. Include only the storage type, verification date and those two values. Omit account names, paths and addresses.
+
 ## Development and delivery
 
 `task ci` runs the Go, collector and offline OpenTofu checks after `task collector:setup`. `task lambda` still builds only the calendar API. The local collector installation does not deploy that Lambda or activate the separate portfolio archive.
