@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 
+from . import explorer_calendar
 from .evidence import decode_archive_json
 from .explorer_metadata import (
     DEFINITION_FIELDS, DIVISION_FIELDS, SESSION_FIELDS, TEAM_FIELDS,
@@ -554,6 +555,10 @@ class Archive:
             {"name": "Games by year", "sql": "SELECT substr(start_local,1,4) AS year, count(*) AS games FROM games GROUP BY year ORDER BY year"},
             {"name": "Unresolved source records", "sql": "SELECT kind,key,status,http_status,last_error FROM resources WHERE status <> 'success' ORDER BY kind,key"},
             {"name": "Latest supplied leader entries", "sql": "SELECT p.player_id,p.team_id,p.division_id,p.goals,p.assists,p.points FROM player_leaders p JOIN resources r ON r.kind='division' AND r.key=p.division_id AND r.last_success_snapshot_id=p.snapshot_id LIMIT 100"},
+            {"name": "Calendar moves by game ID", "sql": explorer_calendar.MOVES},
+            {"name": "Missing listings and cancellation signals", "sql": explorer_calendar.DROPS},
+            {"name": "Game lengths and field gaps by Session", "sql": explorer_calendar.LENGTHS},
+            {"name": "Pending games and lead times", "sql": explorer_calendar.PENDING},
         ]}
 
     def sql(self, statement):
