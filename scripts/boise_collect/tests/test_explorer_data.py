@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -542,6 +542,145 @@ class ExplorerDataTests(unittest.TestCase):
         self.assertEqual(item["metadata"]["first_game_date"], DAY)
         self.assertEqual(item["metadata"]["last_game_date"], DAY)
         self.assertEqual(item["metadata_sources"]["first_game_date"]["snapshot_id"], snapshot)
+
+    def example(self, name, archive=None):
+        archive = archive or self.archive
+        examples = {ex["name"]: ex["sql"] for ex in archive.schema()["examples"]}
+        self.assertIn(name, examples)
+        result = archive.sql(examples[name])
+        self.assertFalse(result["truncated"])
+        for row in result["rows"]:
+            self.assertTrue(all(value is None or isinstance(value, (int, float)) for value in row))
+        return [dict(zip(result["columns"], row)) for row in result["rows"]]
+
+    def listing(self, games, at, key=11):
+        body = {**division(key, 2), "games": games}
+        with closing(Store(self.root, "http://127.0.0.1:12345")) as store:
+            store.requeue("division", str(key))
+            attempt = store.start_attempt("division", str(key), at)
+            store.succeed(attempt, parse_response("division", str(key), body), "a" * 64, at)
+
+    def test_calendar_examples_on_the_archive_fixture(self):
+        before = self.hashes()
+        self.assertEqual(self.example("Calendar moves by game ID"), [
+            dict(repeated_games=1, changed_start=0, changed_field=0, changed_either=0, moved_same_sides=0)])
+        self.assertEqual(self.example("Missing listings and cancellation signals"), [
+            dict(division_sources=2, repeated_sources=1, listing_pairs=1, games_with_followup=1, disappeared_games=0,
+                 in_other_latest_list=0, nonnumeric_games=0, nonnumeric_results=0, field_cleared_games=0)])
+        self.assertEqual(self.example("Game lengths and field gaps by Session"), [
+            dict(session_rank=1, game_minutes=50, divisions=1, divisions_without_games=1, games=0, timed_field_games=0,
+                 min_gap_in_division=None, min_gap_any_division=None),
+            dict(session_rank=2, game_minutes=50, divisions=1, divisions_without_games=0, games=1, timed_field_games=1,
+                 min_gap_in_division=None, min_gap_any_division=60)])
+        self.assertEqual(self.example("Pending games and lead times"), [
+            dict(observations=5, games=2, timed_at_first_sight=2, first_seen_before_kickoff=2, first_missing_field=0,
+                 first_missing_side=0, first_pending=0, first_pending_share=0, pending_observations=0, ever_pending=0,
+                 pending_at_or_after_kickoff=0, pending_without_utc=0, pending_before_kickoff=0,
+                 median_lead_hours=None, p90_lead_hours=None)])
+        self.assertEqual(before, self.hashes())
+
+    def test_moves_count_each_id_once_and_ignore_newly_known_values(self):
+        self.listing([game(hour=12), dict(game(102, 33, 31, 11), Field=2),
+                      dict(game(103), Field=None, SchedGameDateTime=None), game(104)], 110)
+        self.listing([game(), game(103), dict(game(104, 31, 33, hour=13), Field=2), game(105)], 111)
+        self.assertEqual(self.example("Calendar moves by game ID"), [
+            dict(repeated_games=4, changed_start=2, changed_field=2, changed_either=3, moved_same_sides=2)])
+
+    def test_calendar_examples_with_no_observations(self):
+        with tempfile.TemporaryDirectory() as root:
+            Store(Path(root), "http://127.0.0.1:12345").close()
+            archive = Archive(Path(root))
+            [moves] = self.example("Calendar moves by game ID", archive)
+            [drops] = self.example("Missing listings and cancellation signals", archive)
+            [pending] = self.example("Pending games and lead times", archive)
+            self.assertEqual(self.example("Game lengths and field gaps by Session", archive), [])
+            self.assertEqual((moves["repeated_games"], drops["games_with_followup"], pending["games"]), (0, 0, 0))
+            self.assertIsNone(pending["first_pending_share"])
+            self.assertIsNone(pending["median_lead_hours"])
+            self.assertIsNone(pending["p90_lead_hours"])
+
+    def test_equivalent_field_values_and_formatted_scores_are_not_changes_or_markers(self):
+        self.listing([game(result="0\u2009-\u20090")], 110)
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db, db:
+            db.execute("UPDATE game_observations SET data_json=json_set(data_json, '$.field', 1) "
+                       "WHERE snapshot_id=(SELECT id FROM snapshots WHERE fetched_at=110)")
+        [moves] = self.example("Calendar moves by game ID")
+        [drops] = self.example("Missing listings and cancellation signals")
+        self.assertEqual((moves["changed_field"], drops["nonnumeric_games"]), (0, 0))
+
+    def test_disappearances_include_empty_lists_and_keep_other_signals_separate(self):
+        self.listing([game(103), game(106)], 112)
+        self.listing([game(), game(103, result="0 - 0"), game(104, result="Postponed"),
+                      dict(game(105), Field=None)], 109)
+        self.listing([dict(game(), Field=None), game(103, result="Postponed"),
+                      game(104, result="   "), game(105)], 109)
+        self.listing([], 110)
+        self.listing([game(), game(103)], 111)
+        self.assertEqual(self.example("Missing listings and cancellation signals"), [
+            dict(division_sources=2, repeated_sources=1, listing_pairs=6, games_with_followup=4, disappeared_games=4,
+                 in_other_latest_list=1, nonnumeric_games=2, nonnumeric_results=1, field_cleared_games=1)])
+
+    def test_last_four_sessions_distinguish_home_division_and_next_game_on_the_field(self):
+        self.listing([game(hour=8), dict(game(103), SchedGameDateTime=DAY + "T08:50:00Z"),
+                      dict(game(104, hour=8), Field=2), dict(game(105, hour=8), Field=None),
+                      dict(game(106), SchedGameDateTime=None)], 110)
+        self.listing([dict(game(107, 32, 31), SchedGameDateTime=DAY + "T08:20:00Z")], 111, key=12)
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db, db:
+            db.executemany("INSERT INTO divisions(id,facility_id,season_number,game_minutes,snapshot_id,data_json) "
+                           "VALUES (?,4,?,?,1,'{}')",
+                           [(14, 80, 45), (15, 80, 45), (16, 79, None), (17, 74, 35), (18, None, 35)])
+        self.assertEqual(self.example("Game lengths and field gaps by Session"), [
+            dict(session_rank=1, game_minutes=45, divisions=2, divisions_without_games=2, games=0, timed_field_games=0,
+                 min_gap_in_division=None, min_gap_any_division=None),
+            dict(session_rank=2, game_minutes=None, divisions=1, divisions_without_games=1, games=0, timed_field_games=0,
+                 min_gap_in_division=None, min_gap_any_division=None),
+            dict(session_rank=3, game_minutes=50, divisions=1, divisions_without_games=0, games=1, timed_field_games=1,
+                 min_gap_in_division=None, min_gap_any_division=30),
+            dict(session_rank=4, game_minutes=50, divisions=1, divisions_without_games=0, games=5, timed_field_games=3,
+                 min_gap_in_division=50, min_gap_any_division=20)])
+
+    def test_simultaneous_starts_affect_both_divisions_on_the_field(self):
+        self.listing([game(103, 32, 31)], 110, key=12)
+        rows = self.example("Game lengths and field gaps by Session")
+        self.assertEqual([(row["min_gap_in_division"], row["min_gap_any_division"]) for row in rows],
+                         [(None, 0), (None, 0)])
+
+    def test_pending_share_uses_first_sight_and_leads_exclude_backfill_and_kickoff(self):
+        observed = datetime.fromisoformat(DAY + "T15:00:00Z").timestamp()
+        games = [dict(game(200 + hour, hour=hour), Field=None) for hour in range(8, 15)]
+        games[-1]["visitor_team"] = None
+        games.extend([dict(game(215, hour=15), home_team=None), dict(game(216, hour=16), visitor_team=None),
+                      game(217, hour=18), dict(game(218), SchedGameDateTime=None, Field=None),
+                      dict(game(219, hour=17), Field=None), dict(game(220, hour=20), Field=None)])
+        self.listing(games, observed)
+        self.listing([dict(game(217, hour=18), Field=None), dict(game(208, hour=20), Field=None)], observed)
+        self.assertEqual(self.example("Pending games and lead times"), [
+            dict(observations=20, games=15, timed_at_first_sight=14, first_seen_before_kickoff=12, first_missing_field=9,
+                 first_missing_side=3, first_pending=11, first_pending_share=11 / 15, pending_observations=13,
+                 ever_pending=12, pending_at_or_after_kickoff=2, pending_without_utc=0, pending_before_kickoff=10,
+                 median_lead_hours=5.5, p90_lead_hours=9)])
+
+    def test_missing_utc_and_both_metadata_warnings_still_count_one_pending_game(self):
+        self.listing([dict(game(103), home_team=None, visitor_team=None), game(1030)], 110)
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db, db:
+            db.execute("UPDATE game_observations SET data_json=json_remove(data_json, '$.start_utc') "
+                       "WHERE game_id='103'")
+        [row] = self.example("Pending games and lead times")
+        self.assertEqual((row["observations"], row["games"], row["first_pending_share"]), (7, 4, 0.25))
+        self.assertEqual((row["pending_observations"], row["ever_pending"]), (1, 1))
+        self.assertEqual((row["pending_without_utc"], row["pending_before_kickoff"]), (1, 0))
+        self.assertIsNone(row["median_lead_hours"])
+        self.assertIsNone(row["p90_lead_hours"])
+
+    def test_first_seen_uses_fetch_time_and_counts_missing_participant_ids(self):
+        self.listing([game(103), game(104)], 110)
+        self.listing([game(103), game(104)], 109)
+        with closing(sqlite3.connect(self.root / "collector.sqlite3")) as db, db:
+            db.execute("UPDATE game_observations SET data_json=json_remove(data_json, "
+                       "CASE game_id WHEN '103' THEN '$.home_id' ELSE '$.away_id' END) "
+                       "WHERE snapshot_id IN (SELECT id FROM snapshots WHERE fetched_at=109)")
+        [row] = self.example("Pending games and lead times")
+        self.assertEqual((row["first_missing_side"], row["first_pending_share"]), (2, 0.5))
 
     def test_sql_is_read_only_and_schema_is_available(self):
         before = self.hashes()

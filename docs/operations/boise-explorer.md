@@ -52,6 +52,35 @@ cells that could be interpreted as spreadsheet formulas are escaped. Export does
 not change the database. Metadata, warning text and timing/source provenance are
 included where supplied.
 
+## Calendar examples
+
+Start `task explorer:run` against the archive you want to check. Open **Query**,
+choose an example under **Start with a query**, then select **Run query**.
+Compare the results with [the dated counts](../../README.md#what-the-archive-shows)
+only if you have the same generation. Each run reads the current SQLite file.
+
+- **Calendar moves by game ID** compares known kickoff times and fields for
+  each repeated ID. `moved_same_sides` counts changed games that kept the same
+  home and away registrations.
+- **Missing listings and cancellation signals** compares each successful division
+  list with the next one, including an empty list. A game can reappear or still
+  be listed elsewhere. The nonnumeric result and cleared field counts cover all
+  observations. Neither establishes why a listing changed.
+- **Game lengths and field gaps by Session** ranks the four highest Session
+  numbers, newest first, including divisions without fixtures. The query uses
+  each game's last recorded start and its home Team's division. For known lengths
+  other than 45 minutes, it measures minutes to the next kickoff on the same
+  field, both within that division and across all divisions. Rows group divisions
+  with the same length and minimum gaps. A dash means no comparison.
+- **Pending games and lead times** divides games pending at first sight by all
+  observed games. A timed game counts as pending if its field, a side ID or
+  that side's metadata is missing. The collector requires both IDs and records
+  missing team objects as warnings. It does not store names per observation.
+  Lead hours run from the first pending sighting to the kickoff in that snapshot.
+  The median and nearest-rank 90th percentile use only sightings before kickoff.
+  Separate counts cover missing UTC times and sightings at or after kickoff.
+  These intervals cannot tell when the missing details filled in.
+
 ## Interpret the results
 
 Session and division game filters include either participant, so crossovers remain

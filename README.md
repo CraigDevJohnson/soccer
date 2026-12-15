@@ -112,6 +112,15 @@ Explorer Coverage checks the last successful snapshot for each source and lists 
 
 The [migration runbook](docs/operations/archive-migration.md) covers portable generations and the separate private AWS worker. Each import verifies a complete restore. A protected GitHub Actions workflow can admit a bounded refresh, inspect its status, resume its remaining work or retire it with its accepted observations and gaps. The scheduler starts disabled and the worker checks collection permission before contacting the league. After the approved bootstrap, merged archive infrastructure changes go to dev first and require approval for production. Each environment’s committed image digest selects its worker, including replacements. During cutover, dev rehearses the import with collection off and production receives the first live observations. The Lobby archive workspace remains a later delivery.
 
+### What the archive shows
+
+From November 4 to December 15, 2026, the collector recorded 199,667 observations of 94,708 games. We verified archive generation `8d5bda7676ed` on 2026-12-15. The December 2–15 refresh reached its 100-request limit with 40 divisions pending. To repeat the counts, run the four [calendar examples](docs/operations/boise-explorer.md#calendar-examples) in **Query**.
+
+- **Moves.** Of 93,562 game IDs seen more than once, five showed different kickoff times with the same opponents. Three also changed fields. The archive cannot reliably identify a move under a new ID.
+- **Missing games.** Eight of 1,214 IDs disappeared from the next listing of the same division. Six still appeared in another division's latest list. No game had a nonnumeric result or lost its field. None of these observations confirms a cancellation. Ordinary scans skip successful days, and only 79 of 3,863 divisions had repeat listings, so disappearances can go unobserved.
+- **Lengths.** Across the four highest-numbered Sessions, 172 of 178 divisions listed 45 minutes and six listed 35. The newest Session had 53 divisions with no games recorded yet. In all six shorter divisions, the minimum gap to the next kickoff on the same field was 35 minutes. A 45-minute calendar event overlaps that next game by 10 minutes.
+- **Pending details.** At first sight, 0 of 94,708 games (0%) had a time but lacked a field or opponent. Only 713 were first seen before kickoff. No pending games appeared later either, so there is no sample for a median or 90th percentile of hours to kickoff.
+
 ## Running it
 
 The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). For `task ci`, install the [additional prerequisites](CONTRIBUTING.md#working-on-it). The task installs the locked Bruno runtime when needed and tests the collector with local fixtures.
