@@ -56,6 +56,7 @@ Preconditions:
 
 ## Gotchas
 
+- [The CI proof](../../../../scripts/verify-session-link.sh) uses the control, the calendar fetch and the end-of-Session notice from this recipe. Keep those checks in sync when changing this recipe.
 - `--control` turns `expect` round. The `Control` step exits 0 because both of its checks fail; without `--control` the same command exits 1. Give it only checks that tell the two answers apart. One that passes on both, such as `--status 200`, makes it exit 1.
 - A link made with no `since` judges the default from the moment of the request. Send `since` as the `as_of` of the schedule the person saw, as the site does.
 - With both ROVERS and KICKERS in the link, a game between them keeps the league's Home vs Away order: `KICKERS vs ROVERS - Field 3`. For a link with ROVERS alone the same game is `ROVERS vs KICKERS - Field 3`.

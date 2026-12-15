@@ -26,6 +26,7 @@ A bug fix starts with a test that fails without it.
 - The `main` ruleset requires seven checks. Codex also reviews each pull request.
   - [CI](.github/workflows/ci.yml) runs `Go`, `Infrastructure`, `Collector (Python 3.11)`, `Collector (Python 3.15)` and `Archive worker image`.
   - [Security](.github/workflows/security.yml) runs `Secret scan` and `Workflow security` on pull requests.
+- The separate [Session link proof](.github/workflows/verify-soccer.yml) runs on pull requests and pushes to `main` that change `cmd/`, `internal/`, `go.mod`, `go.sum`, the `verify-soccer` skill, the proof script or its workflow. It is optional for merging.
 - Merge with Squash and merge. A push to `main` that changes deployed files normally starts `Deploy`. For auto-merged Dependabot updates, the next daily [Deploy catch-up](docs/operations/deploy.md#catching-up-after-auto-merges) starts any missing deployment. Dev goes first and production waits for Craig's approval. Docs alone deploy nothing.
 - A pull request that changes what the backend does, or how it is deployed, adds a line to [CHANGELOG.md](CHANGELOG.md) under the day's date. Dependency updates are left out.
 - Never commit secrets, state, plans, or tfvars outside `infra/environments/`. The `.gitignore` keeps most of them out.
@@ -33,6 +34,12 @@ A bug fix starts with a test that fails without it.
 - The weekly and manual `Security` runs check the `go` line in `go.mod` against [Go releases](https://go.dev/dl/?mode=json). If the Go patch job reports a newer stable patch for the same minor version, raise the pin in a pull request. An unreadable feed or missing minor version gives a warning. Pull requests and pushes skip the live check.
 
 Run `python3 scripts/test_maintenance.py` from the checkout to check both decisions offline with Git, Python 3.11+ and Ruby's built-in YAML reader.
+
+## Check Session links locally
+
+Run `scripts/verify-session-link.sh` from the repository root with Go and Python 3.11 or newer. The script starts a fresh backend and a local league stand-in. It checks that an unticked game disappears from the calendar and an end-of-Session notice links to the correct page. It also checks log privacy and stops both servers.
+
+The two `EXPECTED FAIL` lines confirm that the default calendar still includes the game. A successful run ends with `proof: whole`. On failure, GitHub Actions attaches the run's `.verify/<run id>/` files for seven days. Start with `summary.txt` and `checks.log`. Keep the synthetic link tokens in the step files out of reports.
 
 ## Commit messages
 
