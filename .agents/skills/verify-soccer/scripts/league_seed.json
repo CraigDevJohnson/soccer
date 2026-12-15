@@ -17,6 +17,7 @@
     {"id": 210090, "name": "Saturday Cup", "code": "SatCup", "season": 174, "game_length": 35, "num_games": 3, "est_start": "1927-01-09", "est_end": "1927-01-09"}
   ],
   "teams": [
+    {"id": 223398, "name": "JETS", "division": 210090, "coach": 90000017},
     {"id": 223399, "name": "ROVERS", "division": 210090, "coach": 90000007},
     {"id": 335790, "name": "NIGHT OWLS", "division": 210047, "coach": 90000005},
     {"id": 223344, "name": "ROVERS", "division": 210046, "coach": 90000001},
@@ -42,6 +43,7 @@
     {"id": 9100008, "day": 28, "time": "19:15", "field": 2, "home": 654321, "away": 123456, "withheld": true},
     {"id": 9200001, "day": -21, "time": "19:15", "field": 4, "home": 135790, "away": 135791},
     {"id": 9200002, "day": -14, "time": "20:00", "field": 4, "home": 135791, "away": 135790},
+    {"id": 9400001, "day": 49, "time": "09:00", "field": 2, "home": 223399, "away": 223398},
     {"id": 9300001, "day": 42, "time": "19:15", "field": 3, "home": 223344, "away": 311221}
   ]
 }

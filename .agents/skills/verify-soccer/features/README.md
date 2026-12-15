@@ -25,7 +25,8 @@ Every Team, division, game and coach id is invented (`scripts/league_seed.json`)
 | `135791` | HERONS | 173 | Mens Open Tues, `110047` | The opponent of OWLS; its Session is over too, and the one HERONS of the next has another coach (`ask`) |
 | `555666` | VISITORS | 173 | at another Facility | Reads as not found |
 | `223344` | ROVERS | 174 | Coed Over 30 B Sun, `210046` | The next Session of `123456`: same name, same coach (`follow`) |
-| `223399` | ROVERS | 174 | Saturday Cup, `210090`, one day | A one-day event: never anyone's next Session |
+| `223399` | ROVERS | 174 | Saturday Cup, `210090` | A one-day event with 35-minute games, excluded by the next-Session finder |
+| `223398` | JETS | 174 | Saturday Cup, `210090` | The Cup opponent of ROVERS |
 | `311221` | BANDITS | 174 | Coed Over 30 B Sun, `210046` | Another coach than `111222`; first by division and by Team ID |
 | `311222` | BANDITS | 174 | Mens Open Tues, `210047` | Same coach as `111222` |
 | `335790` | NIGHT OWLS | 174 | Mens Open Tues, `210047` | The coach of OWLS under a new name (`similar`) |
@@ -45,8 +46,9 @@ Every Team, division, game and coach id is invented (`scripts/league_seed.json`)
 | `9200001` | 21 days before | 19:15 | 4 | OWLS vs HERONS |
 | `9200002` | 14 days before | 20:00 | 4 | HERONS vs OWLS |
 | `9300001` | 42 days after | 19:15 | 3 | ROVERS (`223344`) vs BANDITS (`311221`) |
+| `9400001` | 49 days after | 09:00 | 2 | ROVERS (`223399`) vs JETS, ending at 09:35 |
 
-The dates are fixed when a run launches. `{seed.g9100003_start}` in a command is that game's start as a calendar writes it, such as `20261206T191500`. Each scheduled game has `_start`, `_end`, `_date`, `_next_date`, `_start_rfc3339` and `_end_rfc3339`. `seed.json` in the evidence folder lists every value.
+The dates are fixed when a run launches. `{seed.g9100003_start}` in a command is that game's start as a calendar writes it, such as `20261206T191500`. Each scheduled game has `_start`, `_end`, `_date`, `_next_date`, `_start_rfc3339` and `_end_rfc3339`. The end values use the home Team's division length. `seed.json` in the evidence folder lists every value.
 
 ## Driving conventions
 

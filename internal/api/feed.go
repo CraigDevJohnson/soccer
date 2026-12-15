@@ -61,7 +61,7 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// A zero Since keeps every game, played ones too.
-	body, err := h.render(s, schedule.Selection{}, feedName, h.sessionNotices(r.Context(), s, newest, true))
+	body, err := h.renderWithNotices(r.Context(), s, schedule.Selection{}, feedName, newest, true)
 	if err != nil {
 		h.Log.Error("render calendar", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not build the calendar")

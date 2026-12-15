@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-15
+
+- Schedules and calendars now use the division's game length. A 35-minute game ends 35 minutes after kickoff. When the league cannot supply a length, the game still appears with a 45-minute duration.
+
 ## 2026-12-14
 
 - When the league asks for a pause with `Retry-After` on a 429 or 503 response, the backend waits up to ten minutes before its next league request. Calendar apps still get 503 and keep their last complete copy.

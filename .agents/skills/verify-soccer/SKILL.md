@@ -208,5 +208,5 @@ These cannot be shown locally, or are not mapped yet. Do not report them as veri
 - **The site.** The Let's Plan Soccer page, sign-in, how the site serves Session links and Member links to calendar apps, and its Google and iCloud writes. They belong to The Lobby.
 - **The league itself.** Whether the league's live answers still have the shape the client reads. Every proof here reads the stand-in. Showing it takes requests to the league, a third party, and its answers name real Teams. This skill makes none.
 - **A moving clock.** A `since` later than now and a game that starts this very second, which nothing here covers. The Team list's hourly refresh and `directory_stale`, the six hours of division facts, the eight quiet days, the five minutes of an empty Team list. `go test ./...` holds them with its own clocks.
-- **A slow league.** The eight-second request deadline, the three seconds for notices and the two seconds for follow checks. The stand-in answers at once.
+- **A slow league.** The eight-second request deadline, the three seconds for division lookups and the two seconds for follow checks. The stand-in answers at once.
 - **The Boise archive.** The collector, the local explorer and the archive worker image. Their checks are `task collector:test` and `task explorer:test`; the image needs Docker. None of it is mapped here.

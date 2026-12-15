@@ -845,9 +845,6 @@ func (g *gatedDivisions) DivisionSeason(ctx context.Context, id string) (league.
 	}
 }
 
-// A link's divisions are looked up together, each once, and within
-// noticeBudget, so a slow league cannot hold a calendar past the site's
-// wait: one lookup after another took 8 s for 10 Teams.
 func TestSessionNoticesLookDivisionsUpTogether(t *testing.T) {
 	teams := sessionTeams{
 		"111111": {Name: "ROVERS", Season: "173", Division: league.Division{ID: "d1"}, Games: weekly("r", at(4, 19), 8)},
@@ -866,8 +863,8 @@ func TestSessionNoticesLookDivisionsUpTogether(t *testing.T) {
 	if divisions.calls["d1"] != 1 || divisions.calls["d2"] != 1 {
 		t.Fatalf("lookups = %v, want each division once", divisions.calls)
 	}
-	if divisions.deadline.IsZero() || divisions.deadline.After(time.Now().Add(noticeBudget)) {
-		t.Fatalf("lookups had until %v, want at most %v", divisions.deadline, noticeBudget)
+	if divisions.deadline.IsZero() || divisions.deadline.After(time.Now().Add(divisionBudget)) {
+		t.Fatalf("lookups had until %v, want at most %v", divisions.deadline, divisionBudget)
 	}
 }
 
@@ -878,9 +875,6 @@ func (f divisionFunc) DivisionSeason(ctx context.Context, id string) (league.Div
 	return f(ctx, id)
 }
 
-// The notice lookups end noticeHeadroom before the request's own deadline
-// when that comes first, so a slow Team read cannot push the calendar past
-// the site's wait. With no time left, a cached division still answers.
 func TestNoticeLookupsStopBeforeTheRequestDeadline(t *testing.T) {
 	var got time.Time
 	h := &Handler{
@@ -893,10 +887,10 @@ func TestNoticeLookupsStopBeforeTheRequestDeadline(t *testing.T) {
 	end := time.Now().Add(4 * time.Second)
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
-	if found := h.lookUpDivisions(ctx, []string{"d1"}); len(found) != 1 {
+	if found := h.lookUpDivisions(ctx, []string{"d1"}).found; len(found) != 1 {
 		t.Fatalf("found = %v", found)
 	}
-	if want := end.Add(-noticeHeadroom); !got.Equal(want) {
+	if want := end.Add(-divisionHeadroom); !got.Equal(want) {
 		t.Fatalf("lookups had until %v, want %v", got, want)
 	}
 
@@ -912,7 +906,7 @@ func TestNoticeLookupsStopBeforeTheRequestDeadline(t *testing.T) {
 	h.Divisions = cache
 	late, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Second))
 	defer cancel()
-	found := h.lookUpDivisions(late, []string{"d1", "d2"})
+	found := h.lookUpDivisions(late, []string{"d1", "d2"}).found
 	if _, ok := found["d1"]; !ok || len(found) != 1 {
 		t.Fatalf("with no time left, found = %v, want only the cached d1", found)
 	}

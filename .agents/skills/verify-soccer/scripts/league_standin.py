@@ -36,7 +36,6 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 MOUNTAIN = "America/Denver"
-GAME_MINUTES = 45
 CONTROL = "/__standin/"
 UNKNOWN_ROUTE = {"status": 404, "error": "Not Found"}
 
@@ -314,7 +313,8 @@ class League:
                 "start": None,
             }
             if start is not None:
-                end = start + timedelta(minutes=GAME_MINUTES)
+                division = self.divisions[self.teams[game["home"]]["division"]]
+                end = start + timedelta(minutes=division["game_length"])
                 next_day = start.date() + timedelta(days=1)
                 key = "g%s" % game["id"]
                 values[key + "_start"] = start.strftime("%Y%m%dT%H%M%S")
