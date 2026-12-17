@@ -86,7 +86,7 @@ func noticeCandidates(s schedule.Schedule, ids []string) (after []string, checks
 	}
 	for _, t := range s.Teams {
 		t.Division.ID = strings.TrimSpace(t.Division.ID)
-		if t.Division.ID == "" || !slices.Contains(after, t.ID) {
+		if t.HasPendingGame || t.Division.ID == "" || !slices.Contains(after, t.ID) {
 			continue
 		}
 		var games []schedule.Game

@@ -1,12 +1,85 @@
 package api
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/CraigDevJohnson/soccer/internal/league"
 	"github.com/CraigDevJohnson/soccer/internal/schedule"
 )
+
+func TestPendingGameHoldsSessionNotice(t *testing.T) {
+	const played = `{"UGameID":101,"SchedGameDateTime":"2026-09-30T12:00:00Z","Field":1,
+		"home_team":{"UTeamID":111111,"team_name":"KICKERS"},"visitor_team":{"UTeamID":222222,"team_name":"BANDITS"}}`
+	secondGame := func(kickoff string, field int, opponent string) string {
+		return fmt.Sprintf(`,{"UGameID":102,"SchedGameDateTime":%q,"Field":%d,
+			"home_team":{"UTeamID":111111,"team_name":"KICKERS"},"visitor_team":{"UTeamID":333333,"team_name":%q}}`,
+			kickoff, field, opponent)
+	}
+	var extra atomic.Value
+	extra.Store("")
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/teams/111111":
+			fmt.Fprintf(w, `{"team":{"team_name":"KICKERS","Season":173,"UDivSeasonID":42},"games":[%s%s]}`, played, extra.Load())
+		case "/teams/222222":
+			fmt.Fprintf(w, `{"team":{"team_name":"BANDITS","Season":173,"UDivSeasonID":42},"games":[%s]}`, played)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer src.Close()
+	h, _ := newServer(t, league.NewClient(src.URL), fakeDirectory{})
+	link := decode[struct{ Token string }](t, do(t, h, "POST", "/links", `{"team_ids":["111111"],"included":["101"]}`))
+	both := decode[struct{ Token string }](t, do(t, h, "POST", "/links", `{"team_ids":["111111","222222"],"included":["101"]}`))
+	check := func(t *testing.T, token, teams string, want ...string) {
+		t.Helper()
+		session := do(t, h, "GET", "/links/"+token, "")
+		member := do(t, h, "POST", "/feeds", teams)
+		if session.Code != http.StatusOK || member.Code != http.StatusOK {
+			t.Fatalf("Session link returned %d, Member feed returned %d", session.Code, member.Code)
+		}
+		for route, calendar := range map[string]string{
+			"Session link": session.Body.String(),
+			"Member feed":  decode[feedBody](t, member).Calendar,
+		} {
+			if got := uids(calendar); !slices.Equal(got, want) {
+				t.Errorf("%s UIDs = %v, want %v", route, got, want)
+			}
+		}
+	}
+
+	const future = "2026-10-14T12:00:00Z"
+	over := []string{"game-101", "session-over-111111"}
+	for _, tc := range []struct {
+		name string
+		row  string
+		want []string
+	}{
+		{"no second game", "", over},
+		{"no time", secondGame("", 0, "HAWKS"), over},
+		{"past kickoff", secondGame("2026-10-10T11:59:59Z", 0, "HAWKS"), over},
+		{"kickoff now", secondGame("2026-10-10T12:00:00Z", 0, "HAWKS"), []string{"game-101"}},
+		{"no field", secondGame(future, 0, "HAWKS"), []string{"game-101"}},
+		{"no opponent", secondGame(future, 2, ""), []string{"game-101"}},
+		{"complete", secondGame(future, 2, "HAWKS"), []string{"game-101", "game-102"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra.Store(tc.row)
+			check(t, link.Token, `{"teams":[["111111"]]}`, tc.want...)
+		})
+	}
+	t.Run("other Team still gets its notice", func(t *testing.T) {
+		extra.Store(secondGame(future, 0, "HAWKS"))
+		check(t, both.Token, `{"teams":[["111111"],["222222"]]}`, "game-101", "session-over-222222")
+	})
+}
 
 func TestSessionOver(t *testing.T) {
 	game := func(start time.Time) schedule.Game {
