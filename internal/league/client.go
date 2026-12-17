@@ -182,12 +182,7 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 		sawHomeName = sawHomeName || g.HomeTeam.TeamName.present
 		sawVisitorName = sawVisitorName || g.VisitorTeam.TeamName.present
 
-		// A row with no time, no field or no opponent yet is a game the
-		// league has not scheduled; it is left out, as soccer_scraper left it
-		// out. A row that has a time this code cannot read is different: the
-		// league changed shape, and dropping that game would read as "game
-		// cancelled" to every subscribed calendar. That is an outage.
-		if g.SchedGameDateTime.value == "" || g.HomeTeam.TeamName.value == "" || g.VisitorTeam.TeamName.value == "" {
+		if g.SchedGameDateTime.value == "" {
 			continue
 		}
 		// Prefer the field's name, falling back to its number. A numbered
@@ -204,10 +199,15 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 		if field == "" && g.Field != "0" {
 			field = strings.TrimSpace(string(g.Field))
 		}
-		if field == "" {
+		start, err := ParseLeagueTime(g.SchedGameDateTime.value)
+		if field == "" || g.HomeTeam.TeamName.value == "" || g.VisitorTeam.TeamName.value == "" {
+			if err == nil {
+				team.PendingKickoffs = append(team.PendingKickoffs, start)
+			}
 			continue
 		}
-		start, err := ParseLeagueTime(g.SchedGameDateTime.value)
+		// Dropping an otherwise complete game with an unreadable time
+		// would look like a cancellation to subscribed calendars.
 		if err != nil {
 			return Team{}, fmt.Errorf("%w: team %s game %q: %v", ErrUnavailable, id, string(g.GameID), err)
 		}

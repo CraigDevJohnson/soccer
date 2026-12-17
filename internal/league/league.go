@@ -47,6 +47,8 @@ type Team struct {
 	Games      []Game   `json:"games"`
 	CoachID    string   `json:"-"`
 	FacilityID string   `json:"-"`
+
+	PendingKickoffs []time.Time `json:"-"`
 }
 
 // Game is one league game. Start is in Mountain time. HomeID and AwayID are

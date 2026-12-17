@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-17
+
+- Session and Member links now wait to announce the end of a Team's Session when the league lists a future kickoff without a field or opponent. The game appears once the league supplies both.
+
 ## 2026-12-15
 
 - Schedules and calendars now use the division's game length. A 35-minute game ends 35 minutes after kickoff. When the league cannot supply a length, the game still appears with a 45-minute duration.

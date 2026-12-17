@@ -160,6 +160,33 @@ func TestTeamKeepsCoachAndFacilityPrivate(t *testing.T) {
 	}
 }
 
+func TestTeamKeepsOnlyReadablePendingKickoffs(t *testing.T) {
+	const body = `{"team":{"team_name":"ROVERS"},"games":[
+		{"SchedGameDateTime":"2026-10-14T19:15:00Z","Field":0,
+		 "home_team":{"team_name":"ROVERS"},"visitor_team":{"team_name":"KICKERS"}},
+		{"SchedGameDateTime":"2026-10-21T20:00:00Z","Field":2,
+		 "home_team":{"team_name":null},"visitor_team":{"team_name":"ROVERS"}},
+		{"SchedGameDateTime":"TBD","Field":0,
+		 "home_team":{"team_name":"ROVERS"},"visitor_team":{"team_name":"KICKERS"}},
+		{"SchedGameDateTime":"TBD","Field":2,
+		 "home_team":{"team_name":"ROVERS"},"visitor_team":{"team_name":""}},
+		{"SchedGameDateTime":null,"Field":2,
+		 "home_team":{"team_name":"ROVERS"},"visitor_team":{"team_name":"KICKERS"}}
+	]}`
+	c, _ := serve(t, http.StatusOK, body)
+	team, err := c.Team(t.Context(), "123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []time.Time{
+		time.Date(2026, 10, 14, 19, 15, 0, 0, Mountain),
+		time.Date(2026, 10, 21, 20, 0, 0, 0, Mountain),
+	}
+	if len(team.Games) != 0 || !slices.Equal(team.PendingKickoffs, want) {
+		t.Fatalf("games = %v, pending kickoffs = %v, want no games and %v", team.Games, team.PendingKickoffs, want)
+	}
+}
+
 func TestTeamWithAnUnreadableGameTimeIsUnavailable(t *testing.T) {
 	body := `{"team": {"team_name": "ROVERS"}, "games": [
 	  {"game_id": "g1", "SchedGameDateTime": "2026-10-14T19:15:00Z", "Field": 3,

@@ -36,6 +36,8 @@ type Team struct {
 	Name     string          `json:"name"`
 	Division league.Division `json:"division"`
 	Season   string          `json:"season,omitempty"`
+
+	HasPendingGame bool `json:"-"`
 }
 
 // Failure is a Team ID that could not be read: "not_found" or "unavailable".
@@ -204,6 +206,7 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 	// The same second a screen gets back as as_of, so Remaining and a later
 	// since never disagree about a game starting right now.
 	now = now.Truncate(time.Second)
+	remaining := func(start time.Time) bool { return !start.Before(now) }
 
 	teams := make([]league.Team, len(ids))
 	errs := make([]error, len(ids))
@@ -241,7 +244,10 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 			s.Failed = append(s.Failed, Failure{TeamID: ids[i], Reason: reason})
 			continue
 		}
-		s.Teams = append(s.Teams, Team{ID: t.ID, Name: t.Name, Division: t.Division, Season: t.Season})
+		s.Teams = append(s.Teams, Team{
+			ID: t.ID, Name: t.Name, Division: t.Division, Season: t.Season,
+			HasPendingGame: slices.ContainsFunc(t.PendingKickoffs, remaining),
+		})
 		division := strings.TrimSpace(t.Division.ID)
 		for _, lg := range t.Games {
 			key := gameKey(lg)
@@ -263,7 +269,7 @@ func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.T
 				HomeID:    lg.HomeID,
 				AwayID:    lg.AwayID,
 				TeamIDs:   []string{t.ID},
-				Remaining: !lg.Start.Before(now),
+				Remaining: remaining(lg.Start),
 
 				DivisionID: division,
 				Side:       teamSide(t, lg),
