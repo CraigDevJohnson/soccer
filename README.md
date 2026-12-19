@@ -116,7 +116,7 @@ One JSON line per request with the route pattern (never the path, so link tokens
 
 The archive preserves public Boise game schedules, registrations, official standings and the league's published player-ID leader entries. A failed date or missing score stays unknown. Historical registrations with the same name retain their own IDs. The archive runs independently of the calendar backend.
 
-The [collector](docs/operations/boise-collector.md) keeps SQLite, sanitized source evidence and coverage reports. The [local explorer](docs/operations/boise-explorer.md) browses the dataset on loopback. Its team filter finds games by either participant ID even when the league omits the registration details. Node 24+, Python 3.11+ and `task collector:setup` install the locked Bruno transport for collection and offline tests.
+The [collector](docs/operations/boise-collector.md) keeps SQLite, sanitized source evidence and coverage reports. The [local explorer](docs/operations/boise-explorer.md) browses the dataset on loopback. Its team filter finds games by either participant ID even when the league omits the registration details. Adding an opponent ID compares two registrations and summarizes their meetings from the reported scores. Node 24+, Python 3.11+ and `task collector:setup` install the locked Bruno transport for collection and offline tests.
 
 Explorer Coverage checks the last successful snapshot for each source and lists failed checks separately from files skipped at its 16 MiB read limit. The saved coverage report gives the dated result for the whole archive. The explorer, report and archive publisher share the same evidence path, SHA-256 and JSON object checks. Publication also enforces its 64 MiB limit and checks the fields each source may retain.
 

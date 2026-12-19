@@ -398,6 +398,51 @@ class ExplorerDataTests(unittest.TestCase):
         with self.assertRaises(RecordNotFound):
             self.archive.detail("teams", "999")
 
+    def test_head_to_head_counts_either_order_once_and_only_complete_scores(self):
+        forfeit = dict(game(105, 32, 31, 14, "Forfeit"), winner_id=32)
+        self.listing([game(), game(103, 32, 31, 12, "3 - 0"), game(104, 31, 32, 13, "1 - 1"), forfeit,
+                      game(106, 31, 32, 15, ""), game(107, 33, 32, 16, "9 - 0")], 110)
+        self.listing([game(103, 32, 31, 12, "3 - 0")], 111, key=12)
+        self.archive.reload()
+        page = self.archive.list_items("games", {"team": "31", "opponent": "32"})
+        self.assertEqual([item["id"] for item in page["items"]], ["106", "105", "104", "103", "101"])
+        self.assertTrue(all(item["home_session_id"] != item["away_session_id"] for item in page["items"]))
+        self.assertEqual(page["head_to_head"], {
+            "team": {"id": "31", "name": "Repeated name"}, "opponent": {"id": "32", "name": "Opponent"},
+            "scored": 3, "unscored": 2, "won": 1, "lost": 1, "drew": 1, "goals_for": 3, "goals_against": 5})
+        swapped = self.archive.list_items("games", {"team": "32", "opponent": "31"})
+        self.assertEqual(swapped["items"], page["items"])
+        self.assertEqual(swapped["head_to_head"], {
+            "team": {"id": "32", "name": "Opponent"}, "opponent": {"id": "31", "name": "Repeated name"},
+            "scored": 3, "unscored": 2, "won": 1, "lost": 1, "drew": 1, "goals_for": 5, "goals_against": 3})
+        same_name = self.archive.list_items("games", {"team": "33", "opponent": "32"})
+        self.assertEqual([item["id"] for item in same_name["items"]], ["107"])
+        self.assertNotIn("head_to_head", self.archive.list_items("games", {"team": "31"}))
+
+    def test_head_to_head_needs_two_distinct_registrations(self):
+        for params in ({"opponent": "32"}, {"team": "31", "opponent": "31"}, {"team": "31", "opponent": "32 OR 1"},
+                       {"team": "31", "opponent": ""}):
+            with self.subTest(params=params), self.assertRaises(QueryError):
+                self.archive.list_items("games", params)
+        with self.assertRaises(QueryError):
+            self.archive.list_items("players", {"team": "31", "opponent": "32"})
+        empty = self.archive.list_items("games", {"team": "31", "opponent": "999"})
+        self.assertEqual((empty["items"], empty["total"]), ([], 0))
+        self.assertEqual(empty["head_to_head"], {
+            "team": {"id": "31", "name": "Repeated name"}, "opponent": {"id": "999", "name": None},
+            "scored": 0, "unscored": 0, "won": 0, "lost": 0, "drew": 0, "goals_for": 0, "goals_against": 0})
+
+    def test_head_to_head_follows_the_loaded_snapshot_until_reload(self):
+        params = {"team": "31", "opponent": "32"}
+        before = self.archive.list_items("games", params)
+        self.listing([game(result="1 - 4"), game(103, 32, 31, 12, "")], 110)
+        self.assertEqual(self.archive.list_items("games", params), before)
+        self.archive.reload()
+        after = self.archive.list_items("games", params)
+        self.assertEqual(after["total"], 2)
+        summary = after["head_to_head"]
+        self.assertEqual([summary[key] for key in ("scored", "unscored", "won", "lost", "drew")], [1, 1, 0, 1, 0])
+
     def test_saved_timing_is_exposed_separately_from_the_latest_record(self):
         before = self.hashes()
         detail = self.archive.detail("games", "101")
@@ -832,6 +877,31 @@ class GameFilterScaleTests(unittest.TestCase):
         result = self.archive.list_items("games", {"team": BROAD_TEAM, "limit": "5"})
         self.assertEqual(result, {"items": expected[:5], "total": len(expected), "limit": 5, "offset": 0})
         self.assertEqual(order.visits, SYNTHETIC_GAMES)
+
+    def test_head_to_head_matches_an_independent_sqlite_count_across_pages_and_dates(self):
+        sql = ("SELECT id,home_id,home_score,away_score FROM games WHERE ((home_id='31' AND away_id='32') "
+               "OR (home_id='32' AND away_id='31')) AND (?1 IS NULL OR substr(start_local,1,10) BETWEEN ?1 AND ?2)")
+        database = Path(self.temporary.name) / "collector.sqlite3"
+        for dates, expected in (((None, None), (1000, 857, 143)), (("2011-03-01", "2011-09-30"), (191, 163, 28))):
+            with closing(sqlite3.connect(database)) as db:
+                rows = db.execute(sql, dates).fetchall()
+            scored = [row for row in rows if row[2] is not None and row[3] is not None]
+            counts = (len({row[0] for row in rows}), len(scored), len(rows) - len(scored))
+            self.assertEqual(counts, expected)
+            params = {key: day for key, day in zip(("from", "to"), dates) if day}
+            items = self.all_pages({**params, "team": "31", "opponent": "32"})
+            self.assertEqual(len(items), counts[0])
+            matched = {row[0] for row in rows}
+            self.assertEqual([item["id"] for item in items],
+                             [item["id"] for item in self.everything if item["id"] in matched])
+            self.assertEqual(self.all_pages({**params, "team": "32", "opponent": "31"}), items)
+            for offset in ("0", "50"):
+                page = self.archive.list_items("games", {**params, "team": "31", "opponent": "32", "offset": offset})
+                summary = page["head_to_head"]
+                self.assertEqual((page["total"], summary["scored"], summary["unscored"]), counts)
+                self.assertEqual(summary["won"] + summary["lost"] + summary["drew"], counts[1])
+                self.assertEqual(summary["goals_for"],
+                                 sum(row[2] if row[1] == "31" else row[3] for row in scored))
 
     def test_indexed_filters_match_the_full_walk_across_pages(self):
         cases = [{"team": SPARSE_TEAM}, {"team": ABSENT_TEAM}, {"team": RECURRING_TEAM}, {"team": RECURRING_TEAM, "year": "2010"},

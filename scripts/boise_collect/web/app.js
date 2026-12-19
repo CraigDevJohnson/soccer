@@ -309,6 +309,7 @@ async function filters(view, params) {
   if (["teams", "games", "players"].includes(view)) form.append(inputFilter("division", "Division ID", params.division, "Any division"));
   if (["games", "players"].includes(view)) form.append(inputFilter("team", "Team ID", params.team, "Any registration"));
   if (view === "games") {
+    form.append(inputFilter("opponent", "Opponent ID", params.opponent, "Any opponent"));
     form.append(inputFilter("from", "From date", params.from, "", "date"), inputFilter("to", "Through date", params.to, "", "date"), inputFilter("field", "Field", params.field, "Any field", "number"), selectFilter("status", "Result", params.status, [["", "All games"], ["scored", "Scored"], ["unscored", "Unscored"]]));
     form.querySelector("[name=field]").min = "1";
     form.querySelector("[name=field]").step = "1";
@@ -320,7 +321,9 @@ async function filters(view, params) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(form));
-    for (const key of ["team", "division", "field"]) if (values[key] && !/^[1-9][0-9]*$/.test(values[key])) return toast(key === "field" ? "Use a positive field number, or leave the field blank." : "Use a numeric " + key + " ID, or follow a link from its record.");
+    for (const key of ["team", "opponent", "division", "field"]) if (values[key] && !/^[1-9][0-9]*$/.test(values[key])) return toast(key === "field" ? "Use a positive field number, or leave the field blank." : "Use a numeric " + key + " ID, or follow a link from its record.");
+    if (values.opponent && !values.team) return toast("Enter a Team ID to compare with the opponent.");
+    if (values.opponent && values.opponent === values.team) return toast("Use two different registration IDs.");
     if (values.from && values.to && values.from > values.to) return toast("The start date must be on or before the end date.");
     go(view, null, values);
   });
@@ -330,6 +333,26 @@ function yearStrip(params) {
   const years = state.overview?.years || [];
   return E("div", { class: "year-strip", "aria-label": "Filter sessions by observed year" }, [["", "All years"], ...years.map(year => [String(year), String(year)])].map(([value, label]) => E("button", { type: "button", class: (params.year || "") === value ? "active" : "", "aria-pressed": (params.year || "") === value ? "true" : "false", onClick: () => go("sessions", null, { ...params, year: value, offset: "" }) }, label)));
 }
+function headToHead(result, params) {
+  const { team, opponent, scored, unscored, won, lost, drew, goals_for, goals_against } = result.head_to_head;
+  const side = registration => [L(registration.name || "Team " + registration.id, "teams", registration.id), " ", E("span", { class: "mono" }, "#" + registration.id)];
+  const gaps = [];
+  if (!result.total) gaps.push("No archived game between these registrations matches these filters. This does not establish that they never met.");
+  if (unscored) gaps.push(counted(unscored, "meeting has", "meetings have") + " no complete reported score. No win, loss, draw or forfeit is inferred.");
+  if (params.from || params.to || params.year) gaps.push("Date filters leave out games without a recorded date.");
+  const coverage = state.overview?.coverage || {};
+  gaps.push(`The archive has ${fmt(coverage.validated_dates)} of ${counted(coverage.requested_dates, "requested date")} validated and ${counted(coverage.failed_divisions, "division")} unavailable, so other meetings may be missing.`);
+  return section([...side(team), " against ", ...side(opponent)], E("div", {},
+    statRow([
+      [fmt(result.total), "Meetings", "In either home/away order"],
+      [fmt(scored), "Scored", fmt(unscored) + " unscored"],
+      [scored ? [won, lost, drew].map(fmt).join(" / ") : "—", "Won / lost / drew", "Derived from reported scores"],
+      [scored ? fmt(goals_for) + " – " + fmt(goals_against) : "—", "Goals for – against", "Scored meetings only"]
+    ]),
+    notice([gaps.join(" "), " ", L("Check the coverage", "coverage")], !result.total || unscored > 0),
+    E("p", { class: "small-print" }, `Totals cover every matching game, not only this page, from the side of registration ${team.id}. They are separate from the official standings.`)),
+  L("Swap sides", "games", null, { ...params, team: opponent.id, opponent: team.id }, "button button-small"));
+}
 async function listView(current) {
   const { view, params } = current;
   const [result, form] = await Promise.all([api(view, { ...params, limit: pageSize }), filters(view, params)]);
@@ -338,7 +361,9 @@ async function listView(current) {
   if (view === "players") nodes.push(notice("Player names were not retained. Search by source ID or browse a team’s supplied leaderboard. Totals cover listed leaderboard entries only; match appearances and complete career totals are unavailable."));
   if (view === "teams" && params.player) nodes.push(notice("These are team registrations linked to the player’s supplied leaderboard entries. They do not establish individual match appearances."));
   const noun = view === "teams" ? "team registration" : view === "players" ? "player ID" : view.slice(0, -1);
-  nodes.push(form, grid(columns[view], result.items, { result, exportName: view, caption: counted(result.total, noun), onPage: offset => go(view, null, { ...params, offset }) }));
+  nodes.push(form);
+  if (result.head_to_head) nodes.push(headToHead(result, params));
+  nodes.push(grid(columns[view], result.items, { result, exportName: view, caption: counted(result.total, noun), onPage: offset => go(view, null, { ...params, offset }) }));
   if (view === "sessions") nodes.push(E("p", { class: "small-print" }, "Dates in this table reflect observed games. Catalog-only sessions remain visible under All years even before dated games are available. Source dates and their warnings are shown in session details."));
   if (view === "games") nodes.push(E("p", { class: "small-print" }, "Displayed scores are the source’s records. A score alone does not establish a forfeit or administrative result. Division expansion also supplied games after the discovery interval."));
   return nodes;
@@ -378,6 +403,7 @@ async function detailView(current) {
     nodes.push(section("Recorded entries", grid(leaderColumns(true), detail.entries || [], { exportName: "player-" + id + "-entries" })));
   } else if (view === "games") {
     nodes.push(heading("Game " + id, "Archived fixture and source observations"));
+    if (item.home_id && item.away_id && item.home_id !== item.away_id) nodes.push(E("div", { class: "detail-tabs" }, L("Compare these teams head to head", "games", null, { team: item.home_id, opponent: item.away_id }, "")));
     const side = key => E("div", { class: "match-team" }, E("span", { class: "side" }, key === "home" ? "Home" : "Away"), L(item[key + "_name"] || "Team " + item[key + "_id"], "teams", item[key + "_id"]), E("span", { class: "cell-secondary" }, "Registration " + item[key + "_id"]), item[key + "_session_id"] ? L("Session " + item[key + "_session_number"], "sessions", item[key + "_session_id"], {}, "small-print") : null);
     nodes.push(E("section", { class: "game-hero" }, E("div", { class: "match-date" }, dateLabel(item.start_local) + " · " + wallTime(item.start_local) + " MT · Field " + text(item.field)), E("div", { class: "matchup" }, side("home"), E("span", { class: "score" + (item.scored ? "" : " score-unplayed") }, item.scored ? item.home_score + " – " + item.away_score : "Unscored"), side("away")), E("div", { class: "match-note" }, "The published score is preserved without inferring an administrative outcome.")));
     if (item.home_session_number !== item.away_session_number) nodes.push(notice("The participants belong to different source sessions. This game appears under either participant’s session and is counted once globally.", true));

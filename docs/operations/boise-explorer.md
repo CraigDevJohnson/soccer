@@ -40,6 +40,15 @@ The launcher uses the installed Python interpreter and defaults to
   field, date range and scored/unscored state. Home/away links open each registration.
   Game details distinguish the latest timing from consistent earlier observations.
   Source observations and the unchanged latest record remain available.
+- **Head to head:** in Games, enter two different registration IDs as **Team ID**
+  and **Opponent ID**, or choose **Compare these teams head to head** on a game.
+  Only games between those two registrations match, in either home/away order.
+  The other filters still apply. The summary covers every matching game, not just
+  the displayed page. Wins, losses, draws and goals come from complete reported
+  scores, seen from the Team ID's side; **Swap sides** reverses them. Unscored
+  games are counted separately, and no forfeit is inferred. Registrations that
+  share a name stay separate. These totals are not official standings, and an
+  empty result does not establish that the two never met.
 - **Query:** run one bounded read-only SQLite query, use a supplied example, or
   inspect the schema. Results are limited to 500 rows, one MiB overall and 64 KiB
   per cell, with a two-second execution budget. Writes, schema changes, external
