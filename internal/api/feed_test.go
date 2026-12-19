@@ -21,7 +21,7 @@ func (l listOf) Listed(context.Context) ([]league.Listed, error) { return l, nil
 // finderFunc is a NextFinder made of one function.
 type finderFunc func(ctx context.Context, teamID string) (next.Result, error)
 
-func (f finderFunc) Find(ctx context.Context, teamID string) (next.Result, error) {
+func (f finderFunc) Find(ctx context.Context, _ league.Teams, teamID string) (next.Result, error) {
 	return f(ctx, teamID)
 }
 
@@ -51,7 +51,7 @@ func TestFeedFollowsATeamIntoItsNextSession(t *testing.T) {
 	}
 	lists := listOf{{TeamSummary: league.TeamSummary{ID: "311111", Name: "ROVERS", Division: league.Division{ID: "d2"}, Season: "175"}, CoachID: "900001"}}
 	h, logs := newHandler(teams, fakeDirectory{})
-	h.Next = &next.Resolver{Teams: teams, Lists: lists, Divisions: fakeDivisions{}}
+	h.Next = &next.Resolver{Lists: lists, Divisions: fakeDivisions{}}
 	r := h.Router()
 
 	rec := do(t, r, "POST", "/feeds", `{"teams":[["111111","100001"]]}`)
@@ -195,7 +195,7 @@ func TestFeedNoticeForAMember(t *testing.T) {
 		"111111": {Name: "ROVERS", Season: "173", Division: league.Division{ID: "d1"}, Games: append(weekly("r", at(4, 19), 2), weekly("s", at(11, 19), 1)...)},
 	}
 	h, _ := newHandler(teams, fakeDirectory{})
-	h.Next = &next.Resolver{Teams: teams, Lists: listOf{}, Divisions: fakeDivisions{}}
+	h.Next = &next.Resolver{Lists: listOf{}, Divisions: fakeDivisions{}}
 	rec := do(t, h.Router(), "POST", "/feeds", `{"teams":[["222222","100002"],["111111"]]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)

@@ -31,7 +31,7 @@ func main() {
 		Teams:       client,
 		Directory:   directory,
 		Divisions:   divisions,
-		Next:        &next.Resolver{Teams: client, Lists: directory, Divisions: divisions},
+		Next:        &next.Resolver{Lists: directory, Divisions: divisions},
 		LinkBaseURL: os.Getenv("LINK_BASE_URL"),
 		Log:         log,
 	}

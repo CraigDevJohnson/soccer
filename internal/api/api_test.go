@@ -114,7 +114,7 @@ func newHandler(teams league.Teams, dir league.Directory) (*Handler, *bytes.Buff
 		Teams:       teams,
 		Directory:   dir,
 		Divisions:   fakeDivisions{},
-		Next:        &next.Resolver{Teams: teams, Lists: fakeLists{}, Divisions: fakeDivisions{}},
+		Next:        &next.Resolver{Lists: fakeLists{}, Divisions: fakeDivisions{}},
 		LinkBaseURL: "https://example.test/soccer/link/",
 		Log:         slog.New(slog.NewJSONHandler(logs, nil)),
 		Now:         func() time.Time { return now },

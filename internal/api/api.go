@@ -42,9 +42,10 @@ type Handler struct {
 	Now         func() time.Time
 }
 
-// NextFinder finds a Team's next Session, as next.Resolver does.
+// NextFinder finds a Team's next Session, as next.Resolver does, reading the
+// Team itself from src.
 type NextFinder interface {
-	Find(ctx context.Context, teamID string) (next.Result, error)
+	Find(ctx context.Context, src league.Teams, teamID string) (next.Result, error)
 }
 
 // Router returns the routes with logging, recovery and a request timeout.
@@ -105,7 +106,7 @@ func (h *Handler) searchTeams(w http.ResponseWriter, r *http.Request) {
 
 // GET /teams/{teamID} is the only route with a Team's own result.
 func (h *Handler) team(w http.ResponseWriter, r *http.Request) {
-	s, ok := h.wholeSchedule(w, r, []string{chi.URLParam(r, "teamID")})
+	s, ok := h.wholeSchedule(w, r, h.Teams, []string{chi.URLParam(r, "teamID")})
 	if !ok {
 		return
 	}
@@ -125,7 +126,7 @@ func (h *Handler) nextSession(w http.ResponseWriter, r *http.Request) {
 		h.scheduleError(w, &schedule.InvalidError{Reasons: []string{err.Error()}})
 		return
 	}
-	res, err := h.Next.Find(r.Context(), id)
+	res, err := h.Next.Find(r.Context(), h.Teams, id)
 	if err != nil {
 		h.leagueError(w, err)
 		return
@@ -207,7 +208,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A file missing one Team's games would look complete to the person.
-	s, ok := h.wholeSchedule(w, r, sel.TeamIDs)
+	s, ok := h.wholeSchedule(w, r, h.Teams, sel.TeamIDs)
 	if !ok {
 		return
 	}
@@ -233,7 +234,7 @@ func (h *Handler) googleEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, ok := h.wholeSchedule(w, r, sel.TeamIDs)
+	s, ok := h.wholeSchedule(w, r, h.Teams, sel.TeamIDs)
 	if !ok {
 		return
 	}
@@ -251,7 +252,7 @@ func (h *Handler) createLink(w http.ResponseWriter, r *http.Request) {
 	}
 	// A Team the league failed to answer for would be dropped from the link
 	// for good, so the link waits until the league answers for every Team.
-	s, ok := h.wholeSchedule(w, r, sel.TeamIDs)
+	s, ok := h.wholeSchedule(w, r, h.Teams, sel.TeamIDs)
 	if !ok {
 		return
 	}
@@ -280,7 +281,7 @@ func (h *Handler) serveLink(w http.ResponseWriter, r *http.Request) {
 	// A 200 missing one Team's games would make the calendar app drop them;
 	// a 503 makes it keep its last full copy. Only when the league says every
 	// Team ID is gone (the Session is over) is an empty calendar right.
-	s, ok := h.wholeSchedule(w, r, sel.TeamIDs)
+	s, ok := h.wholeSchedule(w, r, h.Teams, sel.TeamIDs)
 	if !ok {
 		return
 	}
@@ -295,14 +296,14 @@ func (h *Handler) serveLink(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(body))
 }
 
-// wholeSchedule reads every Team or answers the error itself: a Schedule
-// comes back only when the league answered for all of them, so no caller
-// hands out a file or a link with one Team's games silently missing. On
-// what a calendar app fetches, /links/{token} and /feeds, Team IDs the league
-// no longer knows give an empty Schedule, because the Session is over and the
-// app should show nothing.
-func (h *Handler) wholeSchedule(w http.ResponseWriter, r *http.Request, ids []string) (schedule.Schedule, bool) {
-	s, err := schedule.Combine(r.Context(), h.Teams, ids, h.now())
+// wholeSchedule reads every Team from src or answers the error itself: a
+// Schedule comes back only when the league answered for all of them, so no
+// caller hands out a file or a link with one Team's games silently missing.
+// On what a calendar app fetches, /links/{token} and /feeds, Team IDs the
+// league no longer knows give an empty Schedule, because the Session is over
+// and the app should show nothing.
+func (h *Handler) wholeSchedule(w http.ResponseWriter, r *http.Request, src league.Teams, ids []string) (schedule.Schedule, bool) {
+	s, err := schedule.Combine(r.Context(), src, ids, h.now())
 	switch {
 	case errors.Is(err, schedule.ErrNoTeams) && fetchedByCalendarApps(r):
 		return s, true
