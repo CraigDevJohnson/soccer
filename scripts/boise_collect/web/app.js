@@ -245,6 +245,8 @@ function exportAllGames(result, params) {
     const controller = new AbortController();
     const progress = count => { start.textContent = `Exporting ${fmt(count)} of ${fmt(total)}…`; };
     cancel.onclick = () => controller.abort();
+    // A shorter label must not move Cancel under the pointer, or a double-click cancels.
+    start.style.minWidth = start.offsetWidth + "px";
     start.disabled = true; cancel.hidden = false; cancel.focus(); note.textContent = ""; progress(0);
     try {
       const games = await allMatchingGames(params, result, AbortSignal.any([state.controller.signal, controller.signal]), progress);
