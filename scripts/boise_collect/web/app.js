@@ -339,6 +339,7 @@ function headToHead(result, params) {
   const gaps = [];
   if (!result.total) gaps.push("No archived game between these registrations matches these filters. This does not establish that they never met.");
   if (unscored) gaps.push(counted(unscored, "meeting has", "meetings have") + " no complete reported score. No win, loss, draw or forfeit is inferred.");
+  if (params.status) gaps.push(`The Result filter leaves out ${params.status === "scored" ? "unscored" : "scored"} meetings.`);
   if (params.from || params.to || params.year) gaps.push("Date filters leave out games without a recorded date.");
   const coverage = state.overview?.coverage || {};
   gaps.push(`The archive has ${fmt(coverage.validated_dates)} of ${counted(coverage.requested_dates, "requested date")} validated and ${counted(coverage.failed_divisions, "division")} unavailable, so other meetings may be missing.`);
