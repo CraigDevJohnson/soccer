@@ -157,10 +157,12 @@ class ExplorerHTTPTests(unittest.TestCase):
         archive._state["order"]["games"] = order
         status, _, page = self.request("GET", f"/api/games?team={SPARSE_TEAM}&limit=1&offset=1")
         self.assertEqual(status, 200)
-        self.assertEqual(page, {"items": [archive.detail("games", "999")["item"]], "total": 2, "limit": 1, "offset": 1})
+        self.assertEqual(page, {"items": [archive.detail("games", "999")["item"]], "total": 2, "limit": 1, "offset": 1,
+                                "snapshot": page["snapshot"]})
         status, _, empty = self.request("GET", f"/api/games?team={ABSENT_TEAM}&limit=5&offset=2")
         self.assertEqual(status, 200)
-        self.assertEqual(empty, {"items": [], "total": 0, "limit": 5, "offset": 2})
+        self.assertEqual(empty, {"items": [], "total": 0, "limit": 5, "offset": 2,
+                                 "snapshot": page["snapshot"]})
         self.assertEqual(order.visits, 0)
 
     def test_head_to_head_filters_and_summarizes_through_the_games_route(self):
@@ -180,6 +182,27 @@ class ExplorerHTTPTests(unittest.TestCase):
             with self.subTest(query=query):
                 status, _, body = self.request("GET", "/api/games?" + query)
                 self.assertEqual((status, body), (400, {"error": message}))
+
+    def test_export_batches_rebuild_the_filtered_list_and_expose_a_reload(self):
+        synthetic_archive(self.root)
+        self.server.archive = Archive(self.root)
+
+        def walk(filters, limit):
+            ids, snapshots = [], set()
+            while True:
+                status, _, page = self.request("GET", f"/api/games?{filters}&limit={limit}&offset={len(ids)}")
+                self.assertEqual(status, 200)
+                ids += [item["id"] for item in page["items"]]
+                snapshots.add(page["snapshot"])
+                if len(ids) >= page["total"]:
+                    return ids, snapshots
+        for filters, total in (("team=31", 2001), ("team=31&opponent=32&status=scored&from=2011-03-01&to=2011-09-30", 163)):
+            with self.subTest(filters=filters):
+                ids, snapshots = walk(filters, 200)
+                self.assertEqual((len(ids), len(set(ids)), len(snapshots)), (total, total, 1))
+                self.assertEqual((ids, snapshots), walk(filters, 50))
+        self.assertEqual(self.request("POST", "/api/reload")[0], 200)
+        self.assertNotIn(self.request("GET", "/api/games?team=31&limit=200&offset=200")[2]["snapshot"], snapshots)
 
     def test_coverage_separates_the_saved_verdict_from_evidence_checked_on_reload(self):
         with closing(Store(self.root, "http://127.0.0.1:12345")) as store:

@@ -312,6 +312,9 @@ main {
 .button-quiet {
   background:transparent;
 }
+.button[hidden] {
+  display:none;
+}
 .button-small {
   padding:5px 9px;
   font-size:12px;
@@ -406,6 +409,16 @@ main {
 }
 .table-caption strong {
   font-weight:650;
+}
+.table-exports {
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:flex-end;
+  align-items:center;
+  gap:8px;
+}
+.table-exports .record-count {
+  order:-1;
 }
 .table-wrap {
   overflow:auto;

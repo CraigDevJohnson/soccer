@@ -4,7 +4,7 @@ Build a local browser application for reviewing the completed archive. The exist
 
 ## Experience
 
-The entry view is a session browser with a year strip and searchable table. Navigation exposes Sessions, Teams, Players, Games, Query and Coverage. Rows open linked detail views; games link both team registrations, teams link their session/division and supplied leaders, and players link their recorded leaderboard entries. Search and filters are reflected in URL fragments for back/forward navigation. Tables are paginated and their displayed rows can be exported to CSV.
+The entry view is a session browser with a year strip and searchable table. Navigation exposes Sessions, Teams, Players, Games, Query and Coverage. Rows open linked detail views; games link both team registrations, teams link their session/division and supplied leaders, and players link their recorded leaderboard entries. Search and filters are reflected in URL fragments for back/forward navigation. Tables are paginated and their displayed rows can be exported to CSV. Games can also export every match for the applied filters.
 
 Player names and game appearances are unavailable. Player browsing uses source IDs and clearly labels totals as sums of supplied leaderboard entries, never complete career statistics. Same-name team registrations are shown separately, without inferring club continuity. Displayed session dates come from observed games, not unreliable estimated source dates.
 
@@ -37,7 +37,7 @@ Use a clear match-log layout with a restrained navy/teal palette: paper #f3f7fa,
 - `web/`: buildless frontend. No data mutation, network collection or cloud calls.
 - Existing installer adds a stable `bin/lps-boise-explorer` launcher, defaulting to the durable archive. The collector launcher and its behavior remain intact.
 
-List parameters use `search`, `year`, `session` (canonical season ID), `division`, `team`, `opponent` (games only, with a different `team`), `player`, `from`, `to`, `status` (`scored`/`unscored`), `limit` and `offset` where applicable. List responses are `{items, total, limit, offset}`. With `opponent`, games also return `head_to_head`: both registrations (`team`, `opponent`) and `scored`, `unscored`, `won`, `lost`, `drew`, `goals_for` and `goals_against` over every matching game, from the `team` side. Detail responses use `{item, ...}`. Default page size is 50; maximum 200. Unknown or malformed filters fail explicitly.
+List parameters use `search`, `year`, `session` (canonical season ID), `division`, `team`, `opponent` (games only, with a different `team`), `player`, `from`, `to`, `status` (`scored`/`unscored`), `limit` and `offset` where applicable. List responses are `{items, total, limit, offset, snapshot}`. `snapshot` identifies the loaded archive state and changes on every reload or restart. An export of all matching games joins 200-row pages only while `snapshot` and `total` match the list on screen. With `opponent`, games also return `head_to_head`: both registrations (`team`, `opponent`) and `scored`, `unscored`, `won`, `lost`, `drew`, `goals_for` and `goals_against` over every matching game, from the `team` side. Detail responses use `{item, ...}`. Default page size is 50; maximum 200. Unknown or malformed filters fail explicitly.
 
 Rows use these names:
 

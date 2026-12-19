@@ -56,10 +56,16 @@ The launcher uses the installed Python interpreter and defaults to
 - **Coverage:** inspect the saved yearly coverage, unresolved request records,
   evidence status, catalog freshness, named-refresh progress and data limitations.
 
-Export buttons download the displayed table page or query result as CSV. Text
-cells that could be interpreted as spreadsheet formulas are escaped. Export does
-not change the database. Metadata, warning text and timing/source provenance are
-included where supplied.
+**Export displayed rows** downloads the table page or query result as CSV. In
+Games, **Export all N matching games** downloads every game that matches the
+applied filters, in list order, from any page. It reads 200 games at a time from
+the loaded snapshot, shows its progress and saves the file only once every game
+has arrived. **Cancel**, leaving the list, reloading the archive or a failed
+request stops it without a file.
+
+Text cells that could be interpreted as spreadsheet formulas are escaped. Export
+does not change the database. Metadata, warning text and timing/source
+provenance are included where supplied.
 
 ## Calendar examples
 

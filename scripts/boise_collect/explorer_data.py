@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 
 from . import explorer_calendar
 from .evidence import decode_archive_json
@@ -417,6 +418,7 @@ class Archive:
             "team_ids_by_name": team_ids_by_name, "division_ids_by_session": division_ids_by_session,
             "overview": overview, "coverage": coverage, "source_stamp": source_stamp,
             "game_snapshots": game_snapshots, "max_snapshot_id": max_snapshot_id,
+            "snapshot": uuid.uuid4().hex,
         }
 
     def overview(self):
@@ -527,7 +529,7 @@ class Archive:
             matched.sort(key=lambda ident: (-(scoped_players[ident]["recorded_points"] or 0), int(ident)))
         start, limit = values["offset"], values["limit"]
         result = {"items": [dict(scoped_players.get(ident, state["items"][kind][ident])) for ident in matched[start:start + limit]],
-                  "total": len(matched), "limit": limit, "offset": start}
+                  "total": len(matched), "limit": limit, "offset": start, "snapshot": state["snapshot"]}
         if "opponent" in values:
             result["head_to_head"] = _head_to_head(state, values["team"], values["opponent"], matched)
         return result

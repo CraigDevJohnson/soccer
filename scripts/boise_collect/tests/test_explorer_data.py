@@ -443,6 +443,21 @@ class ExplorerDataTests(unittest.TestCase):
         summary = after["head_to_head"]
         self.assertEqual([summary[key] for key in ("scored", "unscored", "won", "lost", "drew")], [1, 1, 0, 1, 0])
 
+    def test_every_list_names_the_loaded_snapshot_until_reload(self):
+        def snapshots(archive):
+            return {archive.list_items(kind, {"limit": "1"})["snapshot"]
+                    for kind in ("sessions", "divisions", "teams", "players", "games")}
+        before = snapshots(self.archive)
+        self.assertEqual(len(before), 1)
+        self.listing([game(), game(103, 32, 31, 12, "3 - 0")], 110)
+        self.assertEqual(snapshots(self.archive), before)
+        self.archive.reload()
+        after = snapshots(self.archive)
+        self.assertEqual(len(after), 1)
+        self.assertNotEqual(after, before)
+        self.archive.reload()
+        self.assertNotIn(snapshots(self.archive), (before, after))
+
     def test_saved_timing_is_exposed_separately_from_the_latest_record(self):
         before = self.hashes()
         detail = self.archive.detail("games", "101")
@@ -812,6 +827,7 @@ class GameFilterScaleTests(unittest.TestCase):
         synthetic_archive(Path(cls.temporary.name))
         cls.archive = Archive(Path(cls.temporary.name))
         cls.everything = cls.all_pages({})
+        cls.snapshot = cls.archive.list_items("games", {})["snapshot"]
 
     @classmethod
     def tearDownClass(cls):
@@ -867,7 +883,8 @@ class GameFilterScaleTests(unittest.TestCase):
         for params in ({"team": ABSENT_TEAM, "limit": "7", "offset": "3"}, {"team": SPARSE_TEAM, "year": "2010", "limit": "7", "offset": "3"}):
             with self.subTest(params=params):
                 games.touched.clear()
-                self.assertEqual(self.archive.list_items("games", params), {"items": [], "total": 0, "limit": 7, "offset": 3})
+                self.assertEqual(self.archive.list_items("games", params), {
+                    "items": [], "total": 0, "limit": 7, "offset": 3, "snapshot": self.snapshot})
                 self.assertEqual(order.visits, 0)
                 self.assertEqual(games.touched, set())
 
@@ -875,7 +892,8 @@ class GameFilterScaleTests(unittest.TestCase):
         expected = self.expected_from_game_fields({"team": BROAD_TEAM})
         order, _ = self.instrument()
         result = self.archive.list_items("games", {"team": BROAD_TEAM, "limit": "5"})
-        self.assertEqual(result, {"items": expected[:5], "total": len(expected), "limit": 5, "offset": 0})
+        self.assertEqual(result, {"items": expected[:5], "total": len(expected), "limit": 5, "offset": 0,
+                                  "snapshot": self.snapshot})
         self.assertEqual(order.visits, SYNTHETIC_GAMES)
 
     def test_head_to_head_matches_an_independent_sqlite_count_across_pages_and_dates(self):
@@ -918,7 +936,7 @@ class GameFilterScaleTests(unittest.TestCase):
                 with self.subTest(params=params, limit=limit, offset=offset):
                     page = self.archive.list_items("games", {**params, "limit": str(limit), "offset": str(offset)})
                     self.assertEqual(page, {"items": expected[offset:offset + limit], "total": len(expected),
-                                            "limit": limit, "offset": offset})
+                                            "limit": limit, "offset": offset, "snapshot": self.snapshot})
         self.assertTrue(any(item["start_local"] is None for item in self.expected_from_game_fields({"team": RECURRING_TEAM})))
         with self.assertRaises(QueryError):
             self.archive.list_items("games", {"team": SPARSE_TEAM, "player": "7"})
