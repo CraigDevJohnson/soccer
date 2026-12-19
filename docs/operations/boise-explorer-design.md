@@ -37,7 +37,7 @@ Use a clear match-log layout with a restrained navy/teal palette: paper #f3f7fa,
 - `web/`: buildless frontend. No data mutation, network collection or cloud calls.
 - Existing installer adds a stable `bin/lps-boise-explorer` launcher, defaulting to the durable archive. The collector launcher and its behavior remain intact.
 
-List parameters use `search`, `year`, `session` (canonical season ID), `division`, `team`, `player`, `from`, `to`, `status` (`scored`/`unscored`), `limit` and `offset` where applicable. List responses are `{items, total, limit, offset}`. Detail responses use `{item, ...}`. Default page size is 50; maximum 200. Unknown or malformed filters fail explicitly.
+List parameters use `search`, `year`, `session` (canonical season ID), `division`, `team`, `opponent` (games only, with a different `team`), `player`, `from`, `to`, `status` (`scored`/`unscored`), `limit` and `offset` where applicable. List responses are `{items, total, limit, offset}`. With `opponent`, games also return `head_to_head`: both registrations (`team`, `opponent`) and `scored`, `unscored`, `won`, `lost`, `drew`, `goals_for` and `goals_against` over every matching game, from the `team` side. Detail responses use `{item, ...}`. Default page size is 50; maximum 200. Unknown or malformed filters fail explicitly.
 
 Rows use these names:
 

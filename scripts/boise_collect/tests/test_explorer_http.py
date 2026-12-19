@@ -163,6 +163,24 @@ class ExplorerHTTPTests(unittest.TestCase):
         self.assertEqual(empty, {"items": [], "total": 0, "limit": 5, "offset": 2})
         self.assertEqual(order.visits, 0)
 
+    def test_head_to_head_filters_and_summarizes_through_the_games_route(self):
+        synthetic_archive(self.root)
+        self.server.archive = Archive(self.root)
+        pages = {}
+        for team, opponent in (("31", "32"), ("32", "31")):
+            status, _, pages[team] = self.request("GET", f"/api/games?team={team}&opponent={opponent}&limit=50&offset=50")
+            self.assertEqual(status, 200)
+            self.assertEqual((pages[team]["total"], len(pages[team]["items"])), (1000, 50))
+            self.assertEqual((pages[team]["head_to_head"]["scored"], pages[team]["head_to_head"]["unscored"]), (857, 143))
+        self.assertEqual(pages["31"]["items"], pages["32"]["items"])
+        self.assertEqual((pages["31"]["head_to_head"]["won"], pages["31"]["head_to_head"]["lost"]), (857, 0))
+        self.assertEqual((pages["32"]["head_to_head"]["won"], pages["32"]["head_to_head"]["lost"]), (0, 857))
+        for query, message in (("opponent=32", "opponent needs a team to compare with"),
+                               ("team=31&opponent=31", "team and opponent must be different registrations")):
+            with self.subTest(query=query):
+                status, _, body = self.request("GET", "/api/games?" + query)
+                self.assertEqual((status, body), (400, {"error": message}))
+
     def test_coverage_separates_the_saved_verdict_from_evidence_checked_on_reload(self):
         with closing(Store(self.root, "http://127.0.0.1:12345")) as store:
             store.queue_catalog()

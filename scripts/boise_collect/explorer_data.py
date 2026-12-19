@@ -33,7 +33,7 @@ FILTERS = {
     "divisions": {"search", "year", "session"},
     "teams": {"search", "year", "session", "division", "player"},
     "players": {"search", "year", "session", "division", "team"},
-    "games": {"search", "year", "session", "division", "team", "from", "to", "status", "field"},
+    "games": {"search", "year", "session", "division", "team", "opponent", "from", "to", "status", "field"},
 }
 _ID = re.compile(r"[1-9][0-9]{0,29}\Z")
 
@@ -77,6 +77,26 @@ def _bounds(identifiers, games):
 def _games_newest_first(games, identifiers=None):
     return sorted(games if identifiers is None else identifiers,
                   key=lambda ident: (games[ident]["start_local"] or "", int(ident)), reverse=True)
+
+
+def _head_to_head(state, team, opponent, identifiers):
+    """Summarize matched games from the Team's side, using only complete reported scores."""
+    names = state["items"]["teams"]
+    summary = {"team": {"id": team, "name": names.get(team, {}).get("name")},
+               "opponent": {"id": opponent, "name": names.get(opponent, {}).get("name")},
+               "scored": 0, "unscored": 0, "won": 0, "lost": 0, "drew": 0, "goals_for": 0, "goals_against": 0}
+    for ident in identifiers:
+        game = state["items"]["games"][ident]
+        if not game["scored"]:
+            summary["unscored"] += 1
+            continue
+        scores = (game["home_score"], game["away_score"])
+        goals_for, goals_against = scores if game["home_id"] == team else reversed(scores)
+        summary["scored"] += 1
+        summary["won" if goals_for > goals_against else "lost" if goals_for < goals_against else "drew"] += 1
+        summary["goals_for"] += goals_for
+        summary["goals_against"] += goals_against
+    return summary
 
 
 def _player_summary(ident, entries):
@@ -424,7 +444,7 @@ class Archive:
                 if not re.fullmatch(r"[0-9]{1,10}", value):
                     raise QueryError(f"{key} must be a nonnegative integer")
                 values[key] = int(value)
-            elif key in ("session", "division", "team", "player", "field"):
+            elif key in ("session", "division", "team", "opponent", "player", "field"):
                 values[key] = _ident(value)
             elif key == "year":
                 if not re.fullmatch(r"[0-9]{4}", value) or not 1 <= int(value) <= 9999:
@@ -446,6 +466,11 @@ class Archive:
             raise QueryError("limit must be between 1 and 200")
         if values.get("from") and values.get("to") and values["from"] > values["to"]:
             raise QueryError("from must not be after to")
+        if "opponent" in values:
+            if "team" not in values:
+                raise QueryError("opponent needs a team to compare with")
+            if values["opponent"] == values["team"]:
+                raise QueryError("team and opponent must be different registrations")
         return values
 
     def list_items(self, kind, params):
@@ -453,9 +478,9 @@ class Archive:
         state = self._state
         candidates = None
         if kind == "games":
-            for key in ("session", "division", "team", "year"):
+            for key in ("session", "division", "team", "opponent", "year"):
                 if key in values:
-                    members = state["game_index"][key].get(values[key], set())
+                    members = state["game_index"]["team" if key == "opponent" else key].get(values[key], set())
                     candidates = members if candidates is None else candidates & members
         elif kind == "teams" and "player" in values:
             candidates = {entry["team_id"] for entry in state["entries_by_player"].get(values["player"], ())}
@@ -501,8 +526,11 @@ class Archive:
         if scoped_players:
             matched.sort(key=lambda ident: (-(scoped_players[ident]["recorded_points"] or 0), int(ident)))
         start, limit = values["offset"], values["limit"]
-        return {"items": [dict(scoped_players.get(ident, state["items"][kind][ident])) for ident in matched[start:start + limit]],
-                "total": len(matched), "limit": limit, "offset": start}
+        result = {"items": [dict(scoped_players.get(ident, state["items"][kind][ident])) for ident in matched[start:start + limit]],
+                  "total": len(matched), "limit": limit, "offset": start}
+        if "opponent" in values:
+            result["head_to_head"] = _head_to_head(state, values["team"], values["opponent"], matched)
+        return result
 
     def detail(self, kind, ident):
         if kind not in KINDS:
