@@ -221,15 +221,54 @@ function exportRows(items, name) {
   const keys = [...new Set(rows.flatMap(row => Object.keys(row)))];
   csvDownload(keys, rows.map(row => keys.map(key => row[key])), name);
 }
+async function allMatchingGames(params, { total, snapshot }, signal, onProgress) {
+  const games = [];
+  while (games.length < total) {
+    const batch = await api("games", { ...params, limit: 200, offset: games.length }, { signal });
+    if (batch.snapshot !== snapshot) throw new Error("The archive was reloaded after this list was shown. Refresh the page, then export again.");
+    if (batch.total !== total) throw new Error("The number of matching games changed.");
+    if (batch.offset !== games.length || !batch.items.length) throw new Error("The archive stopped returning games before the end of the list.");
+    games.push(...batch.items);
+    onProgress(games.length);
+  }
+  if (games.length !== total || new Set(games.map(game => game.id)).size !== total) throw new Error("The games received do not match the list.");
+  return games;
+}
+function exportAllGames(result, params) {
+  const total = result.total, matching = counted(total, "matching game");
+  const note = E("span", { class: "record-count", role: "status" });
+  const cancel = E("button", { class: "button button-small", type: "button", hidden: true }, "Cancel");
+  // The page announces its changes, so the running count stays out of that.
+  const start = E("button", { class: "button button-small", type: "button", disabled: !total, "aria-live": "off" }, "Export all " + matching);
+  const report = message => { if (note.isConnected) note.textContent = message; else toast(message); };
+  start.addEventListener("click", async () => {
+    const controller = new AbortController();
+    const progress = count => { start.textContent = `Exporting ${fmt(count)} of ${fmt(total)}…`; };
+    cancel.onclick = () => controller.abort();
+    start.disabled = true; cancel.hidden = false; cancel.focus(); note.textContent = ""; progress(0);
+    try {
+      const games = await allMatchingGames(params, result, AbortSignal.any([state.controller.signal, controller.signal]), progress);
+      exportRows(games, `all-${total}-matching-games`);
+      report("Exported all " + matching + ".");
+    } catch (error) {
+      report(error.name === "AbortError" ? "Export cancelled. No file was saved." : "Export stopped. No file was saved. " + error.message);
+    } finally {
+      start.disabled = false; start.textContent = "Export all " + matching;
+      if (document.activeElement === cancel) start.focus();
+      cancel.hidden = true;
+    }
+  });
+  return [note, cancel, start];
+}
 function dataTable(columns, items) {
   const header = E("tr", {}, columns.map(c => E("th", { scope: "col", class: c.numeric ? "numeric" : "" }, c.title)));
   const rows = items.map(row => E("tr", {}, columns.map(c =>
     E("td", { class: c.numeric ? "numeric" : "" }, c.render ? c.render(row) : text(row[c.key])))));
   return E("div", { class: "table-wrap" }, E("table", {}, E("thead", {}, header), E("tbody", {}, rows)));
 }
-function grid(columns, items, { caption = "", result = null, onPage = null, exportName = null, emptyTitle = "No matching records", emptyText = "Try a different search or clear the filters." } = {}) {
+function grid(columns, items, { caption = "", result = null, onPage = null, exportName = null, exportAll = null, emptyTitle = "No matching records", emptyText = "Try a different search or clear the filters." } = {}) {
   const panel = E("div", { class: "table-panel" });
-  panel.append(E("div", { class: "table-caption" }, E("strong", {}, caption || counted(result?.total ?? items.length, "record")), exportName ? E("button", { class: "button button-small", type: "button", disabled: !items.length, onClick: () => exportRows(items, exportName) }, "Export displayed rows") : E("span", { class: "record-count" }, fmt(items.length) + " shown")));
+  panel.append(E("div", { class: "table-caption" }, E("strong", {}, caption || counted(result?.total ?? items.length, "record")), exportName ? E("div", { class: "table-exports" }, E("button", { class: "button button-small", type: "button", disabled: !items.length, onClick: () => exportRows(items, exportName) }, "Export displayed rows"), exportAll) : E("span", { class: "record-count" }, fmt(items.length) + " shown")));
   if (items.length) panel.append(dataTable(columns, items));
   else panel.append(E("div", { class: "empty" }, E("h3", {}, emptyTitle), E("p", {}, emptyText)));
   if (result && onPage) {
@@ -364,7 +403,7 @@ async function listView(current) {
   const noun = view === "teams" ? "team registration" : view === "players" ? "player ID" : view.slice(0, -1);
   nodes.push(form);
   if (result.head_to_head) nodes.push(headToHead(result, params));
-  nodes.push(grid(columns[view], result.items, { result, exportName: view, caption: counted(result.total, noun), onPage: offset => go(view, null, { ...params, offset }) }));
+  nodes.push(grid(columns[view], result.items, { result, exportName: view, exportAll: view === "games" ? exportAllGames(result, params) : null, caption: counted(result.total, noun), onPage: offset => go(view, null, { ...params, offset }) }));
   if (view === "sessions") nodes.push(E("p", { class: "small-print" }, "Dates in this table reflect observed games. Catalog-only sessions remain visible under All years even before dated games are available. Source dates and their warnings are shown in session details."));
   if (view === "games") nodes.push(E("p", { class: "small-print" }, "Displayed scores are the source’s records. A score alone does not establish a forfeit or administrative result. Division expansion also supplied games after the discovery interval."));
   return nodes;

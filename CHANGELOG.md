@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-18
 
+- The local explorer exports every game that matches the filters in one CSV file. Games keeps the page export and adds **Export all N matching games** with progress and Cancel. A reload, failed request or changed count stops the export without saving a file.
 - The local explorer compares two Team registrations head to head. Games takes an opponent ID beside the Team ID and shows meetings, scored and unscored counts, and wins, losses, draws and goals from the reported scores. A game's page links to the comparison.
 - A Member link reads each Team from the league once per fetch instead of twice. If the league stops answering after the check for a next Session, the calendar uses the Teams that check already read instead of returning 503. The next fetch still reads every Team afresh.
 
