@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-18
+
+- A Member link reads each Team from the league once per fetch instead of twice. If the league stops answering after the check for a next Session, the calendar uses the Teams that check already read instead of returning 503. The next fetch still reads every Team afresh.
+
 ## 2026-12-17
 
 - Session and Member links now wait to announce the end of a Team's Session when the league lists a future kickoff without a field or opponent. The game appears once the league supplies both.

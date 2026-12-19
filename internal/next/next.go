@@ -67,19 +67,18 @@ type Result struct {
 // Resolver finds a Team's next Session from the league's Team list, which
 // holds the current Session and the next.
 type Resolver struct {
-	Teams     league.Teams
 	Lists     Lists
 	Divisions league.DivisionSeasons
 }
 
-// Find reads the old Team and looks for it in a later Session: the same
-// name, trimmed and ignoring case, in the earliest later Session that has
-// one, leaving out Teams that dropped out and one-day events. Measured on
-// 2026-10-12, the same name and coach found the Team's next Session 86% of
-// the time. An unknown Team ID is league.ErrTeamNotFound; any lookup the
+// Find reads the old Team from src and looks for it in a later Session: the
+// same name, trimmed and ignoring case, in the earliest later Session that
+// has one, leaving out Teams that dropped out and one-day events. Measured
+// on 2026-10-12, the same name and coach found the Team's next Session 86%
+// of the time. An unknown Team ID is league.ErrTeamNotFound; any lookup the
 // league fails is league.ErrUnavailable for the whole answer.
-func (r *Resolver) Find(ctx context.Context, teamID string) (Result, error) {
-	old, err := r.Teams.Team(ctx, teamID)
+func (r *Resolver) Find(ctx context.Context, src league.Teams, teamID string) (Result, error) {
+	old, err := src.Team(ctx, teamID)
 	if err != nil {
 		return Result{}, err
 	}

@@ -205,8 +205,8 @@ func TestFind(t *testing.T) {
 				o = tt.old
 			}
 			divs := &fakeDivisions{oneDay: tt.oneDay}
-			r := &Resolver{Teams: fakeTeams{o.ID: o}, Lists: &fakeLists{teams: tt.teams}, Divisions: divs}
-			res, err := r.Find(context.Background(), o.ID)
+			r := &Resolver{Lists: &fakeLists{teams: tt.teams}, Divisions: divs}
+			res, err := r.Find(context.Background(), fakeTeams{o.ID: o}, o.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,11 +243,10 @@ func TestFind(t *testing.T) {
 // The answer's shape is what the site reads, and it never names a coach.
 func TestResultJSON(t *testing.T) {
 	r := &Resolver{
-		Teams:     fakeTeams{old.ID: old},
 		Lists:     &fakeLists{teams: []league.Listed{listed("211111", "ROVERS", open175, "900001")}},
 		Divisions: &fakeDivisions{},
 	}
-	res, err := r.Find(context.Background(), old.ID)
+	res, err := r.Find(context.Background(), fakeTeams{old.ID: old}, old.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,8 +287,8 @@ func TestFindErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := &Resolver{Teams: fakeTeams{old.ID: old}, Lists: tt.lists, Divisions: &fakeDivisions{fail: tt.fail}}
-			if _, err := r.Find(context.Background(), tt.teamID); !errors.Is(err, tt.want) {
+			r := &Resolver{Lists: tt.lists, Divisions: &fakeDivisions{fail: tt.fail}}
+			if _, err := r.Find(context.Background(), fakeTeams{old.ID: old}, tt.teamID); !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
 		})
@@ -297,11 +296,10 @@ func TestFindErrors(t *testing.T) {
 
 	// A similar Team's division failing fails the answer too.
 	r := &Resolver{
-		Teams:     fakeTeams{old.ID: old},
 		Lists:     &fakeLists{teams: lists[1:]},
 		Divisions: &fakeDivisions{fail: map[string]error{mens175.ID: league.ErrUnavailable}},
 	}
-	if _, err := r.Find(context.Background(), old.ID); !errors.Is(err, league.ErrUnavailable) {
+	if _, err := r.Find(context.Background(), fakeTeams{old.ID: old}, old.ID); !errors.Is(err, league.ErrUnavailable) {
 		t.Fatalf("similar: err = %v", err)
 	}
 }
@@ -310,8 +308,8 @@ func TestFindErrors(t *testing.T) {
 func TestFindWithoutSeasonReadsNoList(t *testing.T) {
 	lists := &fakeLists{fail: league.ErrUnavailable}
 	o := league.Team{ID: "111111", Name: "ROVERS"}
-	r := &Resolver{Teams: fakeTeams{o.ID: o}, Lists: lists, Divisions: &fakeDivisions{}}
-	res, err := r.Find(context.Background(), o.ID)
+	r := &Resolver{Lists: lists, Divisions: &fakeDivisions{}}
+	res, err := r.Find(context.Background(), fakeTeams{o.ID: o}, o.ID)
 	if err != nil || res.Match != None || lists.calls != 0 {
 		t.Fatalf("%+v %v, %d list reads", res, err, lists.calls)
 	}

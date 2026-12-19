@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -25,7 +26,7 @@ const MaxRemembered = schedule.MaxTeams / 2
 const feedName = "Let's Plan Soccer"
 
 // followBudget bounds a feed's next-Session checks. They come before the
-// Teams are read, so a slow league leaves a follow for a later fetch rather
+// calendar is built, so a slow league leaves a follow for a later fetch rather
 // than making the calendar late. A variable only so tests can shorten it.
 var followBudget = 2 * time.Second
 
@@ -33,6 +34,35 @@ var followBudget = 2 * time.Second
 // newest first, one or two of them.
 type feedRequest struct {
 	Teams [][]string `json:"teams"`
+}
+
+// feedTeams keeps the Teams one POST /feeds has read, so the calendar does
+// not need a second answer from the league for a Team the follow check read.
+// Only whole answers are kept, never an error. Each request makes its own,
+// so the next fetch reads every Team afresh. The Teams it returns are
+// shared: callers must not change them.
+type feedTeams struct {
+	src league.Teams
+
+	mu   sync.Mutex
+	read map[string]league.Team
+}
+
+func (f *feedTeams) Team(ctx context.Context, teamID string) (league.Team, error) {
+	f.mu.Lock()
+	t, ok := f.read[teamID]
+	f.mu.Unlock()
+	if ok {
+		return t, nil
+	}
+	t, err := f.src.Team(ctx, teamID)
+	if err != nil {
+		return league.Team{}, err
+	}
+	f.mu.Lock()
+	f.read[teamID] = t
+	f.mu.Unlock()
+	return t, nil
 }
 
 // POST /feeds: the calendar behind a Member link. The site keeps a Member's
@@ -48,7 +78,8 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	teams = h.follow(r.Context(), teams)
+	src := &feedTeams{src: h.Teams, read: map[string]league.Team{}}
+	teams = h.follow(r.Context(), src, teams)
 	var ids, newest []string
 	for _, t := range teams {
 		ids = append(ids, t...)
@@ -56,7 +87,7 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 	}
 	var s schedule.Schedule
 	if len(ids) > 0 {
-		if s, ok = h.wholeSchedule(w, r, ids); !ok {
+		if s, ok = h.wholeSchedule(w, r, src, ids); !ok {
 			return
 		}
 	}
@@ -126,7 +157,7 @@ func (h *Handler) readFeed(w http.ResponseWriter, r *http.Request) ([][]string, 
 // Member added as a Remembered team of its own already, or that an earlier
 // team in the list follows into on this same fetch: the teams stay apart
 // rather than showing the same Team twice.
-func (h *Handler) follow(ctx context.Context, teams [][]string) [][]string {
+func (h *Handler) follow(ctx context.Context, src league.Teams, teams [][]string) [][]string {
 	if h.Next == nil || len(teams) == 0 {
 		return teams
 	}
@@ -144,7 +175,7 @@ func (h *Handler) follow(ctx context.Context, teams [][]string) [][]string {
 					h.Log.Warn("follow_check_failed", "team", t[0], "err", fmt.Sprintf("panic: %v", v))
 				}
 			}()
-			res, err := h.Next.Find(ctx, t[0])
+			res, err := h.Next.Find(ctx, src, t[0])
 			switch {
 			case errors.Is(err, league.ErrTeamNotFound):
 			case err != nil:
