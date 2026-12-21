@@ -258,6 +258,8 @@ filter msg = "request"
 
 ### Monthly counts
 
+Fetches and top clients count only GET and HEAD requests to `/links/{token}` that returned 200. The 503 share covers every route, including `POST /feeds` for [Member links and daily updates](../../README.md#member-links).
+
 Sum the daily counts, including partial days. Days without requests have no row. Check the request and 503 totals against the first query and successful fetches against the second. Use N/A for any zero denominator.
 
 - Divide total `linkFetches` by 30 for the daily average and by links created for the fetch-to-creation ratio.
