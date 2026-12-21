@@ -213,6 +213,65 @@ From a computer, as an approved change: `TF_DATA_DIR="$PWD/infra/.terraform.dev"
 
 Lambda stays well inside the free tier at this use. The two alarms are about $0.20 a month per deployment, and the `LeagueUnavailable` custom metric up to $0.30 a month once the account's free custom metrics are used. Logs are a few megabytes a month. IAM roles and policies cost nothing, and the Actions minutes are free for a public repository. About $1 a month at most for both deployments.
 
+## Usage
+
+Once a month, open CloudWatch Logs Insights in `us-west-2` with `logs:StartQuery` and `logs:GetQueryResults` permissions. Choose Logs Insights QL and `/aws/lambda/soccer-prod-server`. Set the time picker to UTC and use the same fixed 30-day range for all three queries. To check dev, use `/aws/lambda/soccer-dev-server` and the test window.
+
+### Requests by route and status
+
+Count each `request` line once, including health checks, deployment probes and errors. Count a 201 on `POST /links` as a new Session link and a 200 on `POST /calendar` as a file response. The Lobby also uses that route for [daily iCloud updates](https://github.com/CraigDevJohnson/the-lobby/blob/5ab1bafe6f36c9392dbc1af03d3dd94bde3b12b3/internal/soccer/daily_icloud.go#L49-L50), so file responses can exceed download clicks.
+
+```text
+filter msg = "request"
+| stats count(*) as requests by route, method, status
+| sort requests desc
+```
+
+### Session link fetches by client
+
+```text
+filter msg = "request" and route = "/links/{token}" and method in ["GET", "HEAD"]
+| fields case(
+    ua like /(?i)google[- ]calendar/, "Google Calendar",
+    ua like /(?i)calendaragent|dataaccessd|calaccessd|apple calendar|^ical\b/, "Apple Calendar",
+    ua like /(?i)outlook|exchange web services/, "Outlook or Exchange",
+    ua like /(?i)thunderbird/, "Thunderbird",
+    ua like /(?i)^curl\b/, "curl",
+    "Other or unknown") as client
+| stats count(*) as fetches by client, method, status
+| sort fetches desc
+```
+
+The labels are hints from the user agent. Publish only aggregates, never raw user agents. For each client, add the GET and HEAD counts with status 200. Rank clients by that sum and include unknown clients in the total. Keep errors separate. The [deployment smoke test](../../scripts/smoke.sh) deliberately fetches an invalid link on dev and production and expects a 404.
+
+### Daily fetches and 503s
+
+```text
+filter msg = "request"
+| fields if(status = 503, 1, 0) as is503
+| stats count(*) as requests,
+    sum(if(route = "/links/{token}" and method in ["GET", "HEAD"] and status = 200, 1, 0)) as linkFetches,
+    sum(is503) as unavailable, 100 * avg(is503) as pct503
+  by bin(1d) as day
+| sort day asc
+```
+
+### Monthly counts
+
+Sum the daily counts, including partial days. Days without requests have no row. Check the request and 503 totals against the first query and successful fetches against the second. Use N/A for any zero denominator.
+
+- Divide total `linkFetches` by 30 for the daily average and by links created for the fetch-to-creation ratio.
+- Divide successful HEADs by successful GETs and HEADs combined for the HEAD share.
+- Divide total `unavailable` by total `requests` across all routes for the 503 share.
+
+| 30 days ending (UTC) | File responses | Links created | Fetches | Fetches/day | Fetches/creation | HEAD share | Top clients | 503 share |
+|---|---:|---:|---:|---:|---:|---:|---|---:|
+| 2026-12-21 04:38:49 | 14 | 0 | 75 | 2.5 | N/A | 0/75 (0%) | Google Calendar (75) | 0/136 (0%) |
+
+The first window began on 2026-11-21 at 04:38:50 UTC. Of 88 Session link requests, 75 GETs succeeded and 13 curl GETs returned 404. The last successful fetch was on December 8. Older links can still receive requests when no one creates a new link.
+
+These counts alone cannot justify caching. The log records only the route pattern, so it cannot pair HEAD with GET or count repeat polls of one link within 15 minutes.
+
 ## Evidence limits
 
 `task ci` runs the Go and collector tests and checks all three OpenTofu roots offline. The mocked tests cover resource names, the signed Function URL, role permissions and trust, environment settings, alarms and inputs. After [changing the deploy roles](#changing-the-deploy-roles), the next `Deploy` plan in each environment tests the AWS reads. Each write is tested when an apply first makes that call. A missing permission fails the plan or apply with `AccessDenied`, naming the action. A failed plan changes nothing. A failed apply keeps any changes already made, and the next run after the fix finishes the rest.
