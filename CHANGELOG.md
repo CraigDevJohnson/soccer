@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-22
+
+- New daily Boise archive jobs allow 150 attempts. A budget pause shows the age of the verified snapshot when known. Manual jobs and jobs already in progress keep their limits.
+
 ## 2026-12-21
 
 - The Mac collector and archive worker now make league requests directly in Python. They no longer require Node.js, npm or Bruno. The Bruno requests remain available for manual checks.

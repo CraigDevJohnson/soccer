@@ -99,4 +99,6 @@ jobs:
           PYTHON
           result=$(aws lambda invoke --function-name "soccer-archive-$TARGET-worker" --payload fileb://job.json --cli-read-timeout 915 --query FunctionError --output text job-result.json)
           test "$result" = None
-          jq -c '{status,job,spent,budget,generation,gaps,next_request_at,queued_daily,retiring,retired} | with_entries(select(.value != null))' job-result.json >> "$GITHUB_STEP_SUMMARY"
+          jq -c '{status,job,spent,budget,generation,gaps,next_request_at,queued_daily,retiring,retired,
+                  base_generation,base_snapshot_as_of,base_age_seconds,base_age_unknown}
+                 | with_entries(select(.value != null))' job-result.json >> "$GITHUB_STEP_SUMMARY"

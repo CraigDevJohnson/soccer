@@ -193,7 +193,8 @@ class WorkerStorageTests(StorageCase):
                 self.assertEqual(options, {"IfNoneMatch": "*", "ChecksumSHA256": checksum})
 
         reader = Generations(self.objects, self.root / "readback", self.release)
-        with closing(Store(reader.restore(done["generation"]), ORIGIN)) as store:
+        restored = reader.restore(done["generation"])
+        with closing(Store(restored.dataset, ORIGIN)) as store:
             rows = store.conn.execute("SELECT kind, key, outcome FROM attempts ORDER BY id")
             self.assertEqual(list(map(tuple, rows)), attempts)
             rows = store.conn.execute("SELECT kind, key FROM snapshots ORDER BY attempt_id")

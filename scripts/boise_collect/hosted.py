@@ -27,7 +27,7 @@ PUBLISH_RESERVE = 180
 TERMINAL = {"completed", "completed_with_gaps"}
 JOB_ID = re.compile(r"(?:refresh|daily)-\d{4}-\d{2}-\d{2}")
 DAILY_DAYS = 14
-DAILY_BUDGET = 100
+DAILY_BUDGET = 150
 
 
 def scope(event):
@@ -71,10 +71,26 @@ def daily_request(through):
     return {"through": through, "days": DAILY_DAYS, "budget": DAILY_BUDGET}
 
 
-def public_status(state):
+def verified_base(state, now):
+    result = {"base_generation": state["base"]}
+    if "base_snapshot_as_of" not in state:
+        return {**result, "base_age_unknown": "not_recorded"}
+    stamp = state["base_snapshot_as_of"]
+    if stamp is None:
+        return {**result, "base_age_unknown": "empty_archive"}
+    result["base_snapshot_as_of"] = stamp
+    age = now - datetime.fromisoformat(stamp).timestamp()
+    if age < 0:
+        return {**result, "base_age_unknown": "clock_skew"}
+    return {**result, "base_age_seconds": int(age)}
+
+
+def public_status(state, now):
     receipt = {key: state[key] for key in
                ("status", "job", "through", "days", "budget", "spent", "next_request_at", "gaps", "generation")
                if key in state}
+    if state["status"] == "paused_budget":
+        receipt.update(verified_base(state, now))
     if state.get("queued_daily"):
         receipt["queued_daily"] = state["queued_daily"]
     if state.get("retire_requested"):
@@ -83,8 +99,9 @@ def public_status(state):
 
 
 class Checkpoint:
-    def __init__(self, objects):
+    def __init__(self, objects, clock):
         self.objects = objects
+        self.clock = clock
         try:
             self.value = {"version": 1, "status": "idle"}
             self.etag = objects.write(WORKER, self.value)
@@ -102,7 +119,7 @@ class Checkpoint:
             print(json.dumps({"event": "archive_attention", "reason": updated["status"]}), flush=True)
 
     def status(self):
-        return public_status(self.value)
+        return public_status(self.value, self.clock())
 
     def journal_key(self, number):
         return f"journal/{self.value['job']}/{number:06d}.json"
@@ -256,7 +273,7 @@ def publish_job(checkpoint, generations, pointer, etag, remaining):
     # Replay from the immutable baseline even on the first publish. The local
     # collection path has extra pacing and job-completion commits. Building
     # one canonical SQLite copy fixes page layout and timestamps on retries.
-    dataset = generations.restore(state["base"])
+    dataset = generations.restore(state["base"]).dataset
     with closing(Store(dataset, read_origin(dataset))) as store:
         replay(store, checkpoint)
         retiring = state.get("retire_requested", False)
@@ -273,22 +290,30 @@ def same_scope(state, request):
         request["through"], request["days"], request["budget"])
 
 
+def daily_occurrence(state, through):
+    return state.get("job") == "daily-" + through or state.get("sqlite_job") == "aws-daily-" + through
+
+
 def latest_through(state):
     # Older checkpoints only admitted dates in order.
     return state.get("latest_through", state.get("through", ""))
 
 
-def admit(checkpoint, generations, origin, pointer, etag, request, *, daily, now):
+def job_ids(request, daily):
     through = request["through"]
     job = ("daily-" if daily else "refresh-") + through
-    # An equivalent manual and scheduled job share a SQLite identity so even
-    # delayed duplicate occurrences can be recognised in a published archive.
-    internal_job = "aws-daily-" + through if request == daily_request(through) else "aws-" + job
+    matches_daily_scope = request == daily_request(through)
+    return job, "aws-daily-" + through if matches_daily_scope else "aws-" + job
+
+
+def admit(checkpoint, generations, origin, pointer, etag, request, *, daily, now):
+    through = request["through"]
+    job, internal_job = job_ids(request, daily)
     queue = [d for d in checkpoint.value.get("queued_daily", []) if not (daily and d == through)]
-    dataset = generations.restore(pointer["generation"])
-    if read_origin(dataset) != origin:
+    restored = generations.restore(pointer["generation"])
+    if read_origin(restored.dataset) != origin:
         raise ValueError("archive source and worker origin differ")
-    with closing(Store(dataset, origin)) as source:
+    with closing(Store(restored.dataset, origin)) as source:
         if source.active_refresh_job_id():
             raise ValueError("resolve the unfinished source refresh before importing it for collection")
         previous = source.conn.execute("SELECT status,start_day,end_day,include_catalog FROM refresh_jobs WHERE id=?",
@@ -308,28 +333,29 @@ def admit(checkpoint, generations, origin, pointer, etag, request, *, daily, now
         source.begin_refresh(internal_job, start, end, True, now)
         next_request_at = max(source.next_request_at(), checkpoint.value.get("next_request_at", 0))
     checkpoint.save(status="running", job=job, sqlite_job=internal_job, **request, initial_budget=request["budget"],
-                    base=pointer["generation"], base_etag=etag, spent=0, pending=None, extensions={}, released_blocks=[],
+                    base=pointer["generation"], base_etag=etag, base_snapshot_as_of=restored.snapshot_as_of,
+                    spent=0, pending=None, extensions={}, released_blocks=[],
                     next_request_at=next_request_at, created=now, gaps=0, generation=None, completed_at=None,
                     retire_requested=False, queued_daily=queue,
                     latest_through=max(through, latest_through(checkpoint.value)))
-    return dataset, None
+    return restored, None
 
 
 def run(event, objects, generations, client, remaining, clock=time.time, sleep=time.sleep):
     operation, request = scope(event)
     if operation == "status":
-        return public_status(objects.status(WORKER))
+        return public_status(objects.status(WORKER), clock())
     if operation != "retire" and not enabled(objects.mode(), operation):
         return {"status": "collection_disabled"}
     if (operation in ("refresh", "scheduled")
             and date.fromisoformat(request["through"]) > datetime.fromtimestamp(clock(), BOISE).date()):
         raise ValueError("refresh through date is in the future")
-    checkpoint = Checkpoint(objects)
+    checkpoint = Checkpoint(objects, clock)
     state = checkpoint.value
     if "job" in request and request["job"] != state.get("job"):
         raise ValueError("operation must identify the current job")
 
-    if operation == "scheduled" and not same_scope(state, request):
+    if operation == "scheduled" and not daily_occurrence(state, request["through"]):
         queued = state.get("queued_daily", [])
         if request["through"] not in queued:
             checkpoint.save(queued_daily=sorted([*queued, request["through"]]))
@@ -348,7 +374,7 @@ def run(event, objects, generations, client, remaining, clock=time.time, sleep=t
         pointer, etag = objects.read(ACTIVE)
         if not isinstance(pointer.get("generation"), str) or not re.fullmatch(r"[0-9a-f]{64}", pointer["generation"]):
             raise ValueError("invalid active archive generation")
-        dataset = None
+        restored = None
         if state["status"] in TERMINAL | {"idle"}:
             daily = False
             if operation == "refresh" and not same_scope(state, request):
@@ -362,14 +388,14 @@ def run(event, objects, generations, client, remaining, clock=time.time, sleep=t
                 if daily:
                     return checkpoint.status()
                 return {"status": "deferred", "spent": 0}
-            dataset, recorded = admit(checkpoint, generations, client.base_url, pointer, etag, admission,
+            restored, recorded = admit(checkpoint, generations, client.base_url, pointer, etag, admission,
                                       daily=daily, now=clock())
             if recorded is not None:
                 if not checkpoint.value["queued_daily"]:
                     return recorded
                 continue
         result = advance_job(checkpoint, generations, client, remaining, clock, sleep, operation, request,
-                             pointer, etag, dataset)
+                             pointer, etag, restored)
         if result["status"] not in TERMINAL or not checkpoint.value.get("queued_daily"):
             return result
         if operation != "scheduled" and (operation != "resume" or request):
@@ -377,7 +403,7 @@ def run(event, objects, generations, client, remaining, clock=time.time, sleep=t
     return checkpoint.status()
 
 
-def advance_job(checkpoint, generations, client, remaining, clock, sleep, operation, request, pointer, etag, dataset):
+def advance_job(checkpoint, generations, client, remaining, clock, sleep, operation, request, pointer, etag, restored):
     state = checkpoint.value
     if state["status"] == "publishing":
         return finish_publication(checkpoint, pointer, etag)
@@ -423,12 +449,12 @@ def advance_job(checkpoint, generations, client, remaining, clock, sleep, operat
     if state["next_request_at"] > clock() + 2 or remaining() < PUBLISH_RESERVE + REQUEST_RESERVE:
         return checkpoint.status()
     state = checkpoint.value
-    if dataset is None:
-        dataset = generations.restore(state["base"])
-    origin = read_origin(dataset)
+    if restored is None:
+        restored = generations.restore(state["base"])
+    origin = read_origin(restored.dataset)
     if origin != client.base_url:
         raise ValueError("archive source and worker origin differ")
-    with closing(HostedStore(dataset, origin)) as store:
+    with closing(HostedStore(restored.dataset, origin)) as store:
         replay(store, checkpoint)
         store.set_next_request_at(max(store.next_request_at(), state["next_request_at"]))
         store.attach(checkpoint, remaining, operation)
@@ -454,7 +480,8 @@ def advance_job(checkpoint, generations, client, remaining, clock, sleep, operat
                 status = "waiting"
             else:
                 status = "running"
-            checkpoint.save(status=status, gaps=gaps, next_request_at=store.next_request_at())
+            checkpoint.save(status=status, gaps=gaps, next_request_at=store.next_request_at(),
+                            base_snapshot_as_of=restored.snapshot_as_of)
             return checkpoint.status()
     checkpoint.save(status="finalizing", completed_at=clock(), gaps=gaps)
     return publish_job(checkpoint, generations, pointer, etag, remaining)
@@ -468,7 +495,7 @@ def lambda_handler(event, context):
     s3 = boto3.client("s3", config=Config(connect_timeout=3, read_timeout=30, retries={"total_max_attempts": 3}))
     objects = S3Objects(s3, os.environ["ARCHIVE_BUCKET"])
     if operation == "status":
-        return public_status(objects.status(WORKER))
+        return public_status(objects.status(WORKER), time.time())
     # Lambda may preserve /tmp after killing a timed-out process. This path is
     # exclusively owned by this function and its concurrency is fixed at one.
     folder = Path("/tmp/boise-archive-worker")

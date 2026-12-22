@@ -1,6 +1,7 @@
 """S3 conditional writes and verified transfers for the hosted collector."""
 
 from contextlib import closing
+from dataclasses import dataclass
 import base64
 import hashlib
 import json
@@ -124,18 +125,25 @@ class S3Objects:
             raise ValueError("published archive readback differs")
 
 
+@dataclass(frozen=True)
+class RestoredGeneration:
+    dataset: Path
+    snapshot_as_of: str | None
+
+
 class Generations:
     def __init__(self, objects, workdir, release):
         self.objects = objects
         self.workdir = Path(workdir)
         self.release = release
 
-    def restore(self, generation):
+    def restore(self, generation) -> RestoredGeneration:
         from .publication import MAX_MANIFEST_BYTES, load_manifest, restore_generation
 
         source = self.workdir / "source" / generation
         manifest = source / "manifest.json"
-        if not source.exists():
+        download = not source.exists()
+        if download:
             # Draining the next occurrence can switch generations within one
             # invocation. Only the current job needs a local working copy.
             for name in ("data", "source", "output"):
@@ -144,9 +152,10 @@ class Generations:
                     shutil.rmtree(old)
             source.mkdir(parents=True)
             self.objects.download(f"generations/{generation}/manifest.json", manifest, MAX_MANIFEST_BYTES)
-            doc = load_manifest(manifest)
-            if doc["generation"] != generation:
-                raise ValueError("source manifest differs from active generation")
+        doc = load_manifest(manifest)
+        if doc["generation"] != generation:
+            raise ValueError("source manifest differs from active generation")
+        if download:
             archive = doc["archive"]
             # Publication also needs a frozen SQLite backup and its evidence.
             if 2 * (archive["unpacked_bytes"] + archive["bytes"]) + 64 * 1024**2 > shutil.disk_usage(source).free:
@@ -157,7 +166,7 @@ class Generations:
         if dataset.exists():
             shutil.rmtree(dataset)
         restore_generation(manifest, dataset)
-        return dataset
+        return RestoredGeneration(dataset, doc["snapshot_as_of"])
 
     def publish(self, dataset, completed_at):
         from .publication import export_generation
