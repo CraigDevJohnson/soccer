@@ -12,9 +12,9 @@ import shutil
 from pathlib import Path
 import time
 
-from .bruno_client import BrunoClient
 from .collector import BOISE, ORIGIN, collect, read_origin
 from .hosted_storage import Conflict, Generations, S3Objects
+from .http_client import HTTPClient
 from .model import Parsed
 from .store import Store
 
@@ -22,8 +22,7 @@ from .store import Store
 ACTIVE = "control/active.json"
 WORKER = "control/worker.json"
 REQUEST_TIMEOUT = 30
-# Bruno grants the child process 15 seconds beyond its HTTP timeout.
-REQUEST_RESERVE = REQUEST_TIMEOUT + 15 + 5
+REQUEST_RESERVE = REQUEST_TIMEOUT + 5
 PUBLISH_RESERVE = 180
 TERMINAL = {"completed", "completed_with_gaps"}
 JOB_ID = re.compile(r"(?:refresh|daily)-\d{4}-\d{2}-\d{2}")
@@ -126,7 +125,7 @@ class Checkpoint:
         if not pending:
             return True
         # The worker's reserved concurrency is one. Leave additional time for
-        # the outstanding subprocess and minimum pacing before declaring a loss.
+        # the in-flight request and minimum pacing before declaring a loss.
         if now < pending["expires"]:
             return False
         key = self.journal_key(self.value["spent"])
@@ -478,6 +477,6 @@ def lambda_handler(event, context):
     folder.mkdir(mode=0o700)
     try:
         return run(event, objects, Generations(objects, folder, os.environ["ARCHIVE_SOURCE_REVISION"]),
-                   BrunoClient(ORIGIN, REQUEST_TIMEOUT), lambda: context.get_remaining_time_in_millis() / 1000)
+                   HTTPClient(ORIGIN, REQUEST_TIMEOUT), lambda: context.get_remaining_time_in_millis() / 1000)
     finally:
         shutil.rmtree(folder)

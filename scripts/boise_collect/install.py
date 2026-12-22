@@ -16,6 +16,7 @@ from pathlib import Path
 
 DEFAULT_PREFIX = Path.home() / "Library/Application Support/LPS Boise Collector"
 COLLECTOR = Path("scripts/boise_collect")
+MANUAL_COLLECTION = COLLECTOR / "bruno"
 RUNBOOK = Path("docs/operations/boise-collector.md")
 DOCUMENTS = (
     RUNBOOK,
@@ -24,11 +25,10 @@ DOCUMENTS = (
 )
 OPTIONAL_DOCUMENTS = (Path("docs/operations/boise-explorer.md"),)
 MARKER = "# Installed by LPS Boise Collector"
-ENTRYPOINT = """import os, sys
+ENTRYPOINT = """import sys
 from pathlib import Path
-release, data, node_directory = sys.argv[1:4]
-arguments = sys.argv[4:]
-os.environ['PATH'] = node_directory + os.pathsep + os.environ.get('PATH', os.defpath)
+release, data = sys.argv[1:3]
+arguments = sys.argv[3:]
 sys.path.insert(0, str(Path(release).resolve(strict=True)))
 from scripts.boise_collect.__main__ import main
 if arguments and arguments[0] in ('scan', 'resume', 'refresh', 'retry', 'acknowledge-gap', 'report'):
@@ -48,28 +48,29 @@ raise SystemExit(main(arguments))
 """
 
 
-def _run(command: list[str], *, cwd: Path | None = None) -> bytes:
+def _run_redacted(command: list[str], *, cwd: Path | None = None) -> bytes:
     result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
-        # npm/git output can include machine configuration. Keep it out of logs.
         raise ValueError(f"{Path(command[0]).name} {command[1]} failed with exit code {result.returncode}")
     return result.stdout
 
 
 def _included(path: Path) -> bool:
+    if path.is_relative_to(MANUAL_COLLECTION):
+        return False
     return not any(part in {"tests", "__pycache__", "node_modules"} for part in path.parts) and path.suffix not in {".pyc", ".pyo"}
 
 
 def _snapshot(source: Path) -> tuple[str, dict[str, bytes]]:
-    root = Path(_run(["git", "rev-parse", "--show-toplevel"], cwd=source).decode().strip()).resolve()
+    root = Path(_run_redacted(["git", "rev-parse", "--show-toplevel"], cwd=source).decode().strip()).resolve()
     if root != source:
         raise ValueError("collector source must be at its repository root")
     paths = [str(COLLECTOR), *(str(path) for path in (*DOCUMENTS, *OPTIONAL_DOCUMENTS)), "scripts/__init__.py"]
-    changed = _run(["git", "status", "--porcelain", "--untracked-files=all", "--", *paths], cwd=source)
+    changed = _run_redacted(["git", "status", "--porcelain", "--untracked-files=all", "--", *paths], cwd=source)
     if changed:
         raise ValueError("commit collector source and runbook changes before installing; unrelated checkout changes are allowed")
-    revision = _run(["git", "rev-parse", "HEAD"], cwd=source).decode().strip()
-    entries = _run(["git", "ls-tree", "-rz", revision, "--", *paths], cwd=source).split(b"\0")
+    revision = _run_redacted(["git", "rev-parse", "HEAD"], cwd=source).decode().strip()
+    entries = _run_redacted(["git", "ls-tree", "-rz", revision, "--", *paths], cwd=source).split(b"\0")
     files = {}
     for entry in entries:
         if not entry:
@@ -81,13 +82,10 @@ def _snapshot(source: Path) -> tuple[str, dict[str, bytes]]:
         mode, kind, _ = metadata.split()
         if kind != b"blob" or mode not in {b"100644", b"100755"}:
             raise ValueError("collector releases cannot contain symlinks or submodules")
-        files[str(path)] = _run(["git", "show", f"{revision}:{path}"], cwd=source)
-    required = {str(COLLECTOR / "__main__.py"), *(str(path) for path in DOCUMENTS), str(COLLECTOR / "bruno/package.json"), str(COLLECTOR / "bruno/package-lock.json")}
+        files[str(path)] = _run_redacted(["git", "show", f"{revision}:{path}"], cwd=source)
+    required = {str(COLLECTOR / "__main__.py"), *(str(path) for path in DOCUMENTS)}
     if not required <= files.keys():
-        raise ValueError("committed collector source is missing its runbook or pinned Bruno manifests")
-    package = json.loads(files[str(COLLECTOR / "bruno/package.json")])
-    if package.get("dependencies", {}).get("@usebruno/cli") != "4.4.0":
-        raise ValueError("collector release must pin @usebruno/cli to 4.4.0")
+        raise ValueError("committed collector source is missing its entrypoint or runbook")
     return revision, files
 
 
@@ -97,19 +95,13 @@ def _directory(path: Path) -> None:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def _runtime() -> tuple[Path, Path, Path]:
+def _runtime() -> Path:
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11 or newer is required")
-    executables = [shutil.which(name) for name in ("node", "npm")]
-    if not all(executables):
-        raise ValueError("Node.js and npm must be installed before installing the collector")
-    node, npm = (Path(value).resolve() for value in executables)
-    _run([str(node), "--version"])
-    _run([str(npm), "--version"])
-    return Path(sys.executable).resolve(), node, npm
+    return Path(sys.executable).resolve()
 
 
-def _validate_release(release: Path, expected: dict, node: Path) -> None:
+def _validate_release(release: Path, expected: dict) -> None:
     if release.is_symlink() or not release.is_dir():
         raise ValueError("existing release is not a real directory")
     provenance = release / "release.json"
@@ -122,27 +114,19 @@ def _validate_release(release: Path, expected: dict, node: Path) -> None:
         path = release / name
         if path.is_symlink() or not path.resolve().is_relative_to(release.resolve()) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError("existing release source differs; it was left untouched")
-    # The package entrypoint is checked through npm's executable link, whose
-    # target varies between Bruno releases.
-    bru_link = release / COLLECTOR / "bruno/node_modules/.bin/bru"
-    if not bru_link.is_file() or not bru_link.resolve().is_relative_to(release.resolve()):
-        raise ValueError("release has no local Bruno executable")
-    version = _run([str(node), str(bru_link.resolve()), "--version"]).decode().strip()
-    if version != "4.4.0":
-        raise ValueError("installed Bruno does not match the pinned version 4.4.0")
 
 
-def _launcher_commands(python: Path, release: Path, data: Path, node: Path) -> dict[str, list[str]]:
+def _launcher_commands(python: Path, release: Path, data: Path) -> dict[str, list[str]]:
     interpreter = [str(python), "-I", "-B", "-S", "-c"]
     return {
-        "lps-boise-collector": [*interpreter, ENTRYPOINT, str(release), str(data), str(node.parent)],
+        "lps-boise-collector": [*interpreter, ENTRYPOINT, str(release), str(data)],
         "lps-boise-explorer": [*interpreter, EXPLORER_ENTRYPOINT, str(release), str(data)],
     }
 
 
-def _validate_launchers(python: Path, release: Path, data: Path, node: Path) -> None:
-    for command in _launcher_commands(python, release, data, node).values():
-        _run([*command, "--help"])
+def _validate_launchers(python: Path, release: Path, data: Path) -> None:
+    for command in _launcher_commands(python, release, data).values():
+        _run_redacted([*command, "--help"])
 
 
 def install(prefix: Path, *, source: Path | None = None) -> Path:
@@ -154,12 +138,12 @@ def install(prefix: Path, *, source: Path | None = None) -> Path:
     if prefix.is_relative_to(source) or source.is_relative_to(prefix):
         raise ValueError("installation prefix must not overlap the source checkout")
     revision, files = _snapshot(source)
-    python, node, npm = _runtime()
+    python = _runtime()
     current = prefix / "current"
     releases = prefix / "releases"
     launcher = prefix / "bin/lps-boise-collector"
     data = prefix / "data/boise-history"
-    commands = _launcher_commands(python, current, data, node)
+    commands = _launcher_commands(python, current, data)
     if current.is_symlink():
         target = current.resolve()
         if target.parent != releases or not target.is_dir():
@@ -175,8 +159,8 @@ def install(prefix: Path, *, source: Path | None = None) -> Path:
     release = releases / revision
     expected = {"commit": revision, "files": {name: hashlib.sha256(body).hexdigest() for name, body in files.items()}}
     if release.exists() or release.is_symlink():
-        _validate_release(release, expected, node)
-        _validate_launchers(python, release, data, node)
+        _validate_release(release, expected)
+        _validate_launchers(python, release, data)
     else:
         temporary = Path(tempfile.mkdtemp(prefix=".install-", dir=releases))
         try:
@@ -184,11 +168,10 @@ def install(prefix: Path, *, source: Path | None = None) -> Path:
                 destination = temporary / name
                 destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 destination.write_bytes(body)
-            _run([str(npm), "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=temporary / COLLECTOR / "bruno")
-            provenance = {**expected, "python": str(python), "node": str(node), "npm": str(npm), "bruno_version": "4.4.0"}
+            provenance = {**expected, "python": str(python)}
             (temporary / "release.json").write_text(json.dumps(provenance, indent=2) + "\n")
-            _validate_release(temporary, expected, node)
-            _validate_launchers(python, temporary, data, node)
+            _validate_release(temporary, expected)
+            _validate_launchers(python, temporary, data)
             temporary.rename(release)
         finally:
             if temporary.exists():

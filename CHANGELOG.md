@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-21
+
+- The Mac collector and archive worker now make league requests directly in Python. They no longer require Node.js, npm or Bruno. The Bruno requests remain available for manual checks.
+
 ## 2026-12-18
 
 - The local explorer exports every game that matches the filters in one CSV file. Games keeps the page export and adds **Export all N matching games** with progress and Cancel. A reload, failed request or changed count stops the export without saving a file.

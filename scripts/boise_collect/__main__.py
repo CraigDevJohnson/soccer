@@ -12,11 +12,11 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .bruno_client import BrunoClient
 from .collector import (
     ORIGIN, collect, queue_refresh, read_origin, validate_deferred_divisions,
     validated_origin, writer_lock,
 )
+from .http_client import HTTPClient
 from .report import write_report
 from .store import Store
 
@@ -115,7 +115,7 @@ def main(argv=None) -> int:
             base = validated_origin(getattr(args, "base_url", None) or previous)
             if hasattr(args, "delay") and base == ORIGIN and args.delay < 1:
                 raise ValueError("live requests require --delay >= 1")
-            client = BrunoClient(base, args.timeout) if args.command not in ("retry", "acknowledge-gap") else None
+            client = HTTPClient(base, args.timeout) if args.command not in ("retry", "acknowledge-gap") else None
             store = Store(root, base)
             try:
                 active_job = store.active_refresh_job_id()

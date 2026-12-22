@@ -4,22 +4,22 @@ The collector runs on demand on this Mac. Its launcher, versioned source, SQLite
 
 ## Install a verified release
 
-Use Python 3.11+, Node.js 24+, npm and Git. From the soccer repository:
+Install Python 3.11 or newer, Git and Task. Run these commands from the soccer repository.
 
 ```sh
-task collector:setup
 task collector:test
 # Commit the verified collector changes before installation.
 task collector:install
 ```
 
-The installer copies the committed collector and runbooks, installs Bruno 4.4.0 from the committed npm lockfile with lifecycle scripts disabled, checks the installed CLI and launcher, then switches `current` to the release. It refuses uncommitted collector or runbook edits. Unrelated checkout changes are allowed and are not copied.
+The installer copies the committed Python source, explorer assets and runbooks. It tests both launchers before switching `current` to the new release. It refuses uncommitted collector or runbook edits. Unrelated checkout changes are allowed and are not copied.
 
 The default layout is:
 
 ```text
 ~/Library/Application Support/LPS Boise Collector/
   bin/lps-boise-collector
+  bin/lps-boise-explorer
   current -> releases/<source-commit>
   releases/<source-commit>/
     scripts/boise_collect/
@@ -29,7 +29,7 @@ The default layout is:
   backups/
 ```
 
-`release.json` records the commit, source-file hashes and absolute Python, Node and npm paths. The installer preserves existing data and releases. Reinstalling the same revision checks and reuses its release. If dependency installation fails, the previous launcher and release remain selected. Rerun installation after upgrading or removing the recorded Python or Node installation.
+`release.json` records the commit, source file hashes and absolute path to the Python interpreter used to create the release. The installer preserves existing data and releases. Reinstalling the same revision checks and reuses its release. If validation fails, both previous launchers and the selected release stay in place. Rerun installation if the Python executable moves.
 
 For another local destination, use `task collector:install -- --prefix /absolute/path`. The destination must be outside the source checkout. No shell profile or global executable is changed.
 
@@ -49,7 +49,7 @@ The `scan` and `resume` commands above make live public API requests. Choose a c
 
 The first scan creates a new dataset. The historical October dataset was not recovered. See [the operating contract](boise-collector.md) for failures, retry deadlines, refresh selection and exit codes. An exit code of 2 can mean a budget or server deadline was reached; inspect the report and ledger before deciding whether to resume.
 
-Only one live writer should use the provider at a time. Each data directory has an independent writer lock and pacing state. The collector waits at least one second after each request completes before starting another request runner. This conservatively preserves minimum HTTP spacing when Bruno startup time varies. A provider `Retry-After` deadline can extend that delay across restarts.
+Only one live writer should use the provider at a time. Each data directory has an independent writer lock and pacing state. The collector waits at least one second after a live request finishes before starting the next one. A provider `Retry-After` deadline can extend that delay across restarts.
 
 ## Preserve and recover data
 
@@ -76,6 +76,6 @@ Refresh the copy within 30 days of each collection. Keep the previous copy until
 
 ## Development and delivery
 
-`task ci` runs the Go, collector and offline OpenTofu checks after `task collector:setup`. `task lambda` still builds only the calendar API. The local collector installation does not deploy that Lambda or activate the separate portfolio archive.
+`task ci` also checks Go, OpenTofu and the explorer JavaScript. Only the JavaScript syntax check needs Node.js. `task lambda` still builds only the calendar API. The local collector installation does not deploy that Lambda or activate the separate portfolio archive.
 
 Changes to the repository's `Taskfile.yaml` can trigger its existing calendar Deploy workflow when later merged to `main`. Local installation does not push, create a PR or merge. Review those delivery actions separately when requested.

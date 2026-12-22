@@ -152,12 +152,12 @@ class GapAcknowledgmentTests(unittest.TestCase):
         self.assertEqual(self.store.refresh_job('refresh')['pending'], 1)
         self.assertEqual(self.store.refresh_job('refresh')['status'], 'needs_attention')
 
-    def test_cli_acknowledgment_requires_no_bruno_and_can_repeat(self):
+    def test_cli_acknowledgment_requires_no_network_and_can_repeat(self):
         self.stable_failure()
         self.store.close()
         args = ['acknowledge-gap', '--data-dir', str(self.root), '--job-id', 'refresh', '--kind', 'day',
                 '--key', DAY, '--body-sha256', HASH, '--reason', REASON]
-        with patch('scripts.boise_collect.__main__.BrunoClient', side_effect=AssertionError('must not create a network client')):
+        with patch('scripts.boise_collect.__main__.HTTPClient', side_effect=AssertionError('must not create a network client')):
             for repeated in (False, True):
                 out, error = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(error):

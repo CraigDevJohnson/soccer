@@ -31,18 +31,13 @@ tasks:
 
   collector:test:
     desc: Test the collector and local explorer with offline fixtures
-    deps: [collector:setup]
     cmds:
-      - node --check scripts/boise_collect/web/app.js
       - python3 -m unittest discover -s scripts/boise_collect/tests -v
 
-  collector:setup:
-    desc: Install the locked Bruno CLI locally; does not collect data
-    dir: scripts/boise_collect/bruno
-    sources: [package.json, package-lock.json]
-    generates: [node_modules/.package-lock.json, node_modules/.bin/bru]
+  explorer:check:
+    desc: Check the local explorer JavaScript syntax
     cmds:
-      - npm ci --ignore-scripts --no-audit --no-fund
+      - node --check scripts/boise_collect/web/app.js
 
   collector:install:
     desc: Install a committed collector release and launcher under the user's Application Support directory
@@ -57,7 +52,7 @@ tasks:
   explorer:test:
     desc: Test read-only archive queries and HTTP boundaries
     cmds:
-      - node --check scripts/boise_collect/web/app.js
+      - task: explorer:check
       - python3 -m unittest scripts.boise_collect.tests.test_explorer_data scripts.boise_collect.tests.test_explorer_http -v
 
   archive:export:
@@ -147,12 +142,13 @@ tasks:
       - go vet ./...
 
   ci:
-    desc: Everything a pull-request check would run; needs no credentials
+    desc: Run the local Go, collector, explorer and offline infrastructure checks
     cmds:
       - task: fmt:check
       - task: vet
       - task: test
       - task: collector:test
+      - task: explorer:check
       - task: infra:check
 
   run:
