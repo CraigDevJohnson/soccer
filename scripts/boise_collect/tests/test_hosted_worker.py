@@ -266,13 +266,19 @@ class HostedTests(unittest.TestCase):
     def test_retry_and_interruption_use_exactly_the_remaining_two_attempts(self):
         self.objects.setting = "daily"
         daily = self.scheduled(DAY)
-        self.responses.extend([Response(429, b"", "300"), RuntimeError("lost response")])
-        self.daily_responses(133)
-        self.assertEqual(self.invoke(daily)["status"], "waiting")
+        self.responses.append(Response(429, b"", "300"))
+        self.objects.after_write = lambda key, value: key.startswith("journal/")
+        with self.assertRaisesRegex(RuntimeError, "lost response to committed write"):
+            self.invoke(daily)
         self.advance(290)
-        self.assertEqual(self.invoke(daily)["spent"], 1)
+        with patch.object(self, "get", side_effect=AssertionError("league request before Retry-After elapsed")):
+            recovered = self.invoke(daily)
+        self.assertEqual((recovered["spent"], recovered["next_request_at"]), (1, self.base_clock + 300))
+        self.assertEqual(len(self.events), 1)
         self.advance(10)
-        with self.assertRaisesRegex(RuntimeError, "lost response"):
+        self.responses.append(RuntimeError("interrupted HTTP request"))
+        self.daily_responses(133)
+        with self.assertRaisesRegex(RuntimeError, "interrupted HTTP request"):
             self.invoke(daily)
         self.advance(60)
         self.assertEqual(self.invoke(daily)["status"], "interrupted")
@@ -311,8 +317,8 @@ class HostedTests(unittest.TestCase):
             self.assertEqual(status["base_age_seconds"], 600)
             with patch.object(hosted.time, "time", return_value=published - 1):
                 early = hosted.lambda_handler({"operation": "status"}, None)
-            self.assertEqual(early["base_age_unknown"], "clock_skew")
             self.assertNotIn("base_age_seconds", early)
+            self.assertEqual(early["base_age_unknown"], "clock_skew")
             self.assertFalse(s3.puts)
 
     def test_pause_reports_verified_age_until_retirement_and_following_date(self):
