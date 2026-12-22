@@ -1,6 +1,20 @@
 # Move the Boise archive and run its refresh jobs
 
-SQLite remains the sporting record. A generation contains a database, its referenced sanitized evidence, two coverage reports and a manifest. A separate Arm Lambda runs the collector with private S3 storage in `us-west-2`. The calendar Lambda and its role have no archive permissions.
+SQLite remains the sporting record. A generation contains a database, its referenced sanitized evidence, two coverage reports and a manifest. Once deployed, a separate Arm Lambda runs the collector with private S3 storage in `us-west-2`. The calendar Lambda and its role have no archive permissions.
+
+## Decision on 2026-12-21
+
+For [#77](https://github.com/CraigDevJohnson/soccer/issues/77), we chose **option A**. Run the Python collector daily in AWS so the archive stays current even when the Mac is off. Keep verified generations private. The Lobby can later read the latest verified generation to publish official standings, results and statistics. Show when each division was last checked and keep official standings separate from statistics calculated from scores.
+
+The [December 15 backup](boise-collector-local-setup.md#off-mac-copy) gives us a recovery copy. A weekly manual refresh can miss changes in the standings between runs. Uploading daily snapshots from the Mac would still depend on that computer being available.
+
+The [production rollout](https://github.com/CraigDevJohnson/soccer/issues/101) depends on three changes.
+
+- [Replace Bruno with Python](https://github.com/CraigDevJohnson/soccer/issues/98) in the CLI and worker. Verify the [request and recovery contract](../research/bruno-collector-bridge.md).
+- [Test conditional S3 writes](https://github.com/CraigDevJohnson/soccer/issues/99). A conflicting write or failed readback must leave the previous verified generation available.
+- [Verify the daily request budget](https://github.com/CraigDevJohnson/soccer/issues/100). The [December 2 to 15 refresh on the Mac](../../README.md#what-the-archive-shows) needed at least 140 requests for 14 dates, one catalog and 125 divisions. It stopped at 100 with 40 divisions pending. The hosted daily job currently has the same limit.
+
+This decision does not authorize spending, deployment, data transfer, live collection or scheduling. Obtain the approvals below before each live step.
 
 ## Freeze and restore a local generation
 
@@ -49,13 +63,15 @@ Dispatch **Soccer archive**, operation `run`, with a JSON job. Each job has one 
 | `{"operation":"resume","job":"refresh-2026-11-25","retry_blocked_attempt":3}` | After diagnosis, retry that specific blocked attempt, subject to remaining budget and backoff |
 | `{"operation":"retire","job":"refresh-2026-11-25"}` | Finish the named job, publishing accepted observations and recording unfinished resources as gaps without another upstream request |
 
-`completed_with_gaps` retains unavailable records. A job paused for budget can receive an explicit extension or be retired. Retirement works with collection off and preserves the job’s spent budget and provider backoff. The result reports `retired` and each unfinished member records an `operator_retired` gap. An interrupted attempt still counts. A provider authentication refusal stops work for operator review. Requests use the fixed public Boise endpoints and the committed Bruno transport. Only one invocation runs at a time. On retry it restores the base generation and replays the job's S3 journal in order. Publication verifies stored bytes before conditionally advancing the active pointer. A conflicting pointer requires reconciliation.
+`completed_with_gaps` retains unavailable records. A job paused for budget can receive an explicit extension or be retired. Retirement works with collection off and preserves the job’s spent budget and provider backoff. The result reports `retired` and each unfinished member records an `operator_retired` gap. An interrupted attempt still counts. A provider authentication refusal stops work for operator review. Requests use the fixed public Boise endpoints. The current worker still uses Bruno until the [Python client replaces it](../research/bruno-collector-bridge.md#decision-on-2026-12-21). Only one invocation runs at a time. On retry it restores the base generation and replays the job's S3 journal in order. Publication verifies stored bytes before conditionally advancing the active pointer. A conflicting pointer requires reconciliation.
 
 The worker records overlapping scheduled occurrences under `queued_daily` and processes them in date order. A manual job can satisfy the daily occurrence only when its date, window and initial budget match. Use the returned `job` identifier for retirement or a budget extension. A plain `resume` with collection enabled can continue queued dates.
 
 Keep dev collection off throughout cutover. Exercise the worker against loopback fixtures, then use `import` and `verify` in dev to rehearse the transfer. With the Mac writer frozen, stage the final Mac generation using the approved production staging role. Run `import`, `verify` and `verify-recovery` in production and confirm they report that generation ID.
 
-Run the first live trial in production so its observations become part of the authoritative archive. Set production to `manual`, approve a dated refresh with a small request budget, and inspect its observations, gaps, request count, runtime and peak memory. Restore that published generation through `verify-recovery`. After reviewing the trial and its cost, approve `daily`. It runs at 04:00 America/Boise for the previous 13 dates and the current date, plus the upcoming catalog, with a 100-attempt budget. Check the first actual execution through a verified publication or a recorded pause.
+Run the first live trial in production so its observations become part of the authoritative archive. Set production to `manual`, approve a dated refresh with a small request budget, and inspect its observations, gaps, request count, runtime and peak memory. Restore that published generation through `verify-recovery`.
+
+Review the trial, cost and request budget before approving `daily`. The schedule targets 04:00 America/Boise for the previous 13 dates, the current date and the upcoming catalog. If a job exhausts its budget, later dates wait until an operator extends or retires the job. Confirm that consecutive scheduled runs advance the active generation without manual extensions. Verify recovery and check the latest successful fetch dates for the divisions covered.
 
 ## Verify the independent production copy
 

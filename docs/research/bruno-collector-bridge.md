@@ -1,8 +1,14 @@
 # Bruno collector execution contract
 
-The October collector used Python HTTP while Bruno ran separate checks. The user required Bruno to execute collection requests. The November continuation replaces that transport and retains the existing Python queue, database, model validation, evidence and report code.
+## Decision on 2026-12-21
+
+**Will automated collection still require Bruno? No.** Use `urllib` from the Python standard library for daily archive requests. Python already manages the queue, pacing, retries and evidence. A direct call avoids starting Node and Bruno for each request. It also removes the custom scripts that pass response bytes back to Python. Keep the `.bru` files for manual checks.
+
+The current collector still requires Bruno until [#98](https://github.com/CraigDevJohnson/soccer/issues/98) replaces the client in both the CLI and the hosted worker. The replacement must preserve the original body bytes, size limit, server retry deadlines and recovery after an interruption.
 
 ## Boundary
+
+The October collector made requests in Python. The November release moved them to Bruno. This section describes the current bridge.
 
 Python chooses one queued day, discovered division or enabled upcoming catalog, persists the attempt and pacing boundary, then invokes the pinned Bruno CLI. Bruno executes one unauthenticated GET and returns a single controlled result. Python accepts the result only after checking the protocol, status, body size and encoding. It validates source identity and facility before committing evidence and normalized records.
 
