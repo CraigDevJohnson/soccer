@@ -1,19 +1,26 @@
 from contextlib import closing, redirect_stdout
 import copy
-from datetime import date
+from datetime import date, timedelta
 import io
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from scripts.boise_collect import hosted
 from scripts.boise_collect.collector import ORIGIN, Response, request_path
 from scripts.boise_collect.http_client import HTTPClient
 from scripts.boise_collect.hosted import ACTIVE, WORKER, Conflict, Generations, run, scope
 from scripts.boise_collect.publication import export_generation, restore_generation
 from scripts.boise_collect.report import write_report
 from scripts.boise_collect.store import Store
-from scripts.boise_collect.tests.test_collector import DAY, FixtureServer
+from scripts.boise_collect.tests.test_archive_refresh import empty_division
+from scripts.boise_collect.tests.test_collector import DAY, FixtureServer, response
+from scripts.boise_collect.tests.test_hosted_storage import ClientError, FakeS3
 
 
 class Objects:
@@ -72,6 +79,7 @@ class HostedTests(unittest.TestCase):
         self.now = 1_800_000_000.0
         self.base_clock = self.now
         self.events = []
+        self.times = []
         self.jobs = 0
         self.responses = []
         self.release = "a" * 40
@@ -95,6 +103,7 @@ class HostedTests(unittest.TestCase):
 
     def get(self, kind, key):
         self.events.append((kind, key))
+        self.times.append(self.now)
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -167,12 +176,189 @@ class HostedTests(unittest.TestCase):
             stamps = [tuple(r) for r in store.conn.execute("SELECT id,start_day FROM refresh_jobs ORDER BY id")]
             self.assertEqual(stamps, [("aws-refresh-" + DAY, DAY), ("refresh-" + DAY, "2010-09-13")])
 
-    def daily_responses(self):
-        self.responses.extend([Response(200, b"[]")] + [Response(200, b'{"data":{}}')] * 14)
+    def daily_responses(self, divisions=0, *, missing=None):
+        ids = range(100, 100 + divisions)
+        self.responses.append(response([{"UDivSeasonID": i} for i in ids]))
+        self.responses.extend([response({"data": {}})] * 14)
+        for ident in ids:
+            self.responses.append(Response(404, b"") if ident == missing else response(empty_division(ident)))
 
     @staticmethod
     def scheduled(day):
         return {"operation": "scheduled", "scheduled_time": f"{day}T12:00:00Z"}
+
+    def test_old_daily_limit_covers_85_divisions_and_pauses_at_86(self):
+        self.objects.setting = "daily"
+        with patch.object(hosted, "DAILY_BUDGET", 100):
+            self.daily_responses(85)
+            done = self.invoke(self.scheduled(DAY))
+            self.assertEqual((done["status"], done["spent"]), ("completed", 100))
+            self.daily_responses(86)
+            paused = self.invoke(self.scheduled("2010-09-27"))
+        self.assertEqual((paused["status"], paused["spent"], len(self.responses)), ("paused_budget", 100, 1))
+        self.assertEqual(self.objects.read(ACTIVE)[0]["generation"], done["generation"])
+
+    def test_old_daily_pause_keeps_its_budget_and_journal_across_upgrade(self):
+        self.objects.setting = "daily"
+        self.daily_responses(125)
+        with patch.object(hosted, "DAILY_BUDGET", 100):
+            paused = self.invoke(self.scheduled(DAY))
+        self.assertEqual((paused["status"], paused["spent"], len(self.responses)), ("paused_budget", 100, 40))
+        self.assertEqual(self.events[15:], [("division", str(i)) for i in range(100, 185)])
+        self.assertEqual(paused["base_age_unknown"], "empty_archive")
+        self.assertNotIn("base_age_seconds", paused)
+        checkpoint, etag = self.objects.read(WORKER)
+        del checkpoint["base_snapshot_as_of"]
+        self.objects.write(WORKER, checkpoint, etag)
+        legacy = self.invoke({"operation": "status"})
+        self.assertEqual(legacy["base_age_unknown"], "not_recorded")
+        self.assertEqual(self.invoke(self.scheduled(DAY)), legacy)
+        extension = {"operation": "resume", "job": paused["job"], "request_id": "finish", "additional_budget": 40}
+        done = self.invoke(extension)
+        self.assertEqual((done["status"], done["spent"], done["budget"]), ("completed", 140, 140))
+        self.assertEqual(self.invoke(extension), done)
+        self.assertEqual(self.invoke(self.scheduled(DAY)), done)
+        self.assertEqual(len(self.events), 140)
+
+    def test_consecutive_daily_publications_refresh_every_division(self):
+        self.objects.setting = "daily"
+        previous = self.initial
+        for day in ("2026-12-15", "2026-12-16"):
+            self.advance(86400)
+            start = len(self.events)
+            self.daily_responses(125)
+            done = self.invoke(self.scheduled(day))
+            self.assertEqual((done["status"], done["spent"], done["budget"], done["gaps"]),
+                             ("completed", 140, 150, 0))
+            self.assertNotEqual(done["generation"], previous)
+            self.assertEqual(self.objects.read(ACTIVE)[0]["generation"], done["generation"])
+            previous = done["generation"]
+            self.assertEqual(self.invoke(self.scheduled(day)), done)
+            end = date.fromisoformat(day)
+            dates = [("day", (end - timedelta(days=i)).isoformat()) for i in reversed(range(14))]
+            divisions = [("division", str(i)) for i in range(100, 225)]
+            self.assertEqual(self.events[start:], [("catalog", "upcoming"), *dates, *divisions])
+            with closing(self.replayed_database()) as store:
+                fetched = store.conn.execute("""
+                    SELECT r.key, r.last_success_at, s.fetched_at FROM resources r
+                    JOIN snapshots s ON s.id=r.last_success_snapshot_id
+                    WHERE r.kind='division' AND s.kind=r.kind AND s.key=r.key ORDER BY r.key
+                """)
+                self.assertEqual(list(map(tuple, fetched)),
+                                 [(key, t, t) for (_, key), t in zip(divisions, self.times[start + 15:], strict=True)])
+        self.assertTrue(all(b - a >= 1 for a, b in zip(self.times, self.times[1:])))
+
+    def test_two_queued_dates_each_have_their_own_limit(self):
+        self.objects.setting = "daily"
+        days = [DAY, "2010-09-27"]
+        for day in days:
+            queued = self.invoke(self.scheduled(day), remaining=lambda: 100)
+            self.daily_responses(135)
+        self.assertEqual(queued["queued_daily"], days)
+        self.assertFalse(self.events)
+        done = self.invoke({"operation": "resume"})
+        self.assertEqual((done["status"], done["through"], done["spent"]), ("completed", days[1], 150))
+        self.assertEqual(len(self.events), 300)
+        with closing(self.replayed_database()) as store:
+            rows = store.conn.execute("SELECT job_id, count(*) FROM refresh_job_resources GROUP BY job_id")
+            self.assertEqual(dict(rows), {"aws-daily-" + day: 150 for day in days})
+
+    def test_retry_and_interruption_use_exactly_the_remaining_two_attempts(self):
+        self.objects.setting = "daily"
+        daily = self.scheduled(DAY)
+        self.responses.extend([Response(429, b"", "300"), RuntimeError("lost response")])
+        self.daily_responses(133)
+        self.assertEqual(self.invoke(daily)["status"], "waiting")
+        self.advance(290)
+        self.assertEqual(self.invoke(daily)["spent"], 1)
+        self.advance(10)
+        with self.assertRaisesRegex(RuntimeError, "lost response"):
+            self.invoke(daily)
+        self.advance(60)
+        self.assertEqual(self.invoke(daily)["status"], "interrupted")
+        self.assertEqual(self.invoke(daily)["spent"], 2)
+        done = self.invoke({"operation": "resume"})
+        self.assertEqual((done["status"], done["spent"], done["budget"]), ("completed", 150, 150))
+        self.assertEqual(self.times[1] - self.times[0], 300)
+        self.assertEqual(len(self.events), 150)
+        with closing(self.replayed_database()) as store:
+            attempts = store.conn.execute("SELECT kind,key,outcome FROM attempts ORDER BY id")
+            self.assertEqual(list(map(tuple, attempts)), [
+                (*event, outcome) for event, outcome in zip(
+                    self.events, ["failed", "interrupted"] + ["success"] * 148, strict=True)
+            ])
+
+    def test_lambda_status_computes_age_without_reading_the_archive(self):
+        self.empty_responses()
+        done = self.invoke()
+        published = self.now
+        self.advance(600)
+        self.responses.append(response([]))
+        paused = self.invoke({**self.admit, "through": "2010-09-27", "budget": 1})
+        self.assertEqual(paused["base_generation"], done["generation"])
+
+        s3 = FakeS3()
+        s3.stored[WORKER] = json.dumps(self.objects.read(WORKER)[0]).encode()
+        sdk = {
+            "boto3": SimpleNamespace(client=lambda service, **kwargs: s3),
+            "botocore.config": SimpleNamespace(Config=dict),
+            "botocore.exceptions": SimpleNamespace(ClientError=ClientError),
+        }
+        with patch.dict(sys.modules, sdk), patch.dict(os.environ, ARCHIVE_BUCKET="archive"):
+            with patch.object(hosted.time, "time", return_value=self.now):
+                status = hosted.lambda_handler({"operation": "status"}, None)
+            self.assertEqual(status, paused)
+            self.assertEqual(status["base_age_seconds"], 600)
+            with patch.object(hosted.time, "time", return_value=published - 1):
+                early = hosted.lambda_handler({"operation": "status"}, None)
+            self.assertEqual(early["base_age_unknown"], "clock_skew")
+            self.assertNotIn("base_age_seconds", early)
+            self.assertFalse(s3.puts)
+
+    def test_pause_reports_verified_age_until_retirement_and_following_date(self):
+        self.objects.setting = "daily"
+        self.daily_responses(1)
+        first = self.invoke(self.scheduled(DAY))
+        base = self.objects.read(ACTIVE)
+        as_of = json.loads(self.objects.files[f"generations/{first['generation']}/manifest.json"])["snapshot_as_of"]
+        last_fetch = self.times[-1]
+        self.advance(86400)
+        self.daily_responses(136, missing=100)
+        paused = self.invoke(self.scheduled("2010-09-27"))
+        self.assertEqual((paused["status"], paused["spent"], paused["budget"]), ("paused_budget", 150, 150))
+        self.assertEqual((paused["base_generation"], paused["base_snapshot_as_of"]), (first["generation"], as_of))
+        self.assertEqual(paused["base_age_seconds"], self.now - last_fetch)
+        self.assertEqual(self.objects.read(ACTIVE), base)
+        before = self.objects.sequence, self.objects.download_count
+        self.advance(600)
+        later = self.invoke({"operation": "status"})
+        self.assertEqual(later, {**paused, "base_age_seconds": paused["base_age_seconds"] + 600})
+        self.assertEqual((self.objects.sequence, self.objects.download_count), before)
+        tomorrow = self.scheduled("2010-09-28")
+        for _ in range(2):
+            self.assertEqual(self.invoke(tomorrow)["queued_daily"], ["2010-09-28"])
+        self.objects.lose_bundle_ack = True
+        retire = {"operation": "retire", "job": paused["job"]}
+        with self.assertRaisesRegex(RuntimeError, "lost bundle"):
+            self.invoke(retire)
+        self.assertEqual(self.objects.read(ACTIVE), base)
+        retired = self.invoke(retire)
+        self.assertEqual((retired["status"], retired["gaps"], retired["spent"]), ("completed_with_gaps", 2, 150))
+        self.assertEqual(len(self.events), 166)
+        self.assertEqual(len(self.responses), 1)
+        with closing(self.replayed_database()) as store:
+            gaps = store.conn.execute("""
+                SELECT j.key,j.skip_reason,r.last_success_at FROM refresh_job_resources j
+                JOIN resources r USING(kind,key) WHERE j.kind='division' AND j.status='skipped' ORDER BY j.key
+            """)
+            self.assertEqual(list(map(tuple, gaps)), [("100", "missing", last_fetch), ("235", "operator_retired", None)])
+        self.responses.clear()
+        self.daily_responses()
+        recovered = self.invoke({"operation": "resume"})
+        self.assertEqual((recovered["job"], recovered["status"], recovered["spent"]),
+                         ("daily-2010-09-28", "completed", 15))
+        self.assertNotIn("base_age_seconds", recovered)
+        self.assertEqual(self.invoke(tomorrow), recovered)
 
     def test_frozen_interrupted_scan_is_recovered_in_published_generation(self):
         with closing(Store(self.source, ORIGIN)) as source:
@@ -201,7 +387,7 @@ class HostedTests(unittest.TestCase):
         self.daily_responses()
         done = self.invoke({"operation": "resume"})
         self.assertEqual((done["job"], done["days"], done["budget"], done["spent"], done["status"]),
-                         ("daily-2010-09-27", 14, 100, 15, "completed"))
+                         ("daily-2010-09-27", 14, 150, 15, "completed"))
         self.assertNotIn("queued_daily", done)
         self.assertEqual(self.events[-1], ("day", "2010-09-27"))
         self.assertEqual(self.invoke(later), done)
@@ -221,18 +407,23 @@ class HostedTests(unittest.TestCase):
     def test_same_window_different_budget_is_a_distinct_occurrence(self):
         self.objects.setting = "daily"
         self.daily_responses()
-        self.assertEqual(self.invoke({**self.admit, "days": 14, "budget": 15})["status"], "completed")
+        self.assertEqual(self.invoke({**self.admit, "days": 14, "budget": 100})["status"], "completed")
         self.daily_responses()
         done = self.invoke(self.scheduled(DAY))
-        self.assertEqual((done["job"], done["budget"], done["spent"]), ("daily-" + DAY, 100, 15))
+        self.assertEqual((done["job"], done["budget"], done["spent"]), ("daily-" + DAY, 150, 15))
         self.assertEqual(len(self.events), 30)
 
-    def test_equivalent_manual_scope_coalesces_with_daily(self):
+    def test_pre_upgrade_equivalent_manual_scope_still_coalesces_with_daily(self):
         self.objects.setting = "daily"
         self.daily_responses()
-        done = self.invoke({**self.admit, "days": 14, "budget": 100})
+        with patch.object(hosted, "DAILY_BUDGET", 100):
+            done = self.invoke({**self.admit, "days": 14, "budget": 100})
         self.assertEqual(self.invoke(self.scheduled(DAY)), done)
-        self.assertEqual(len(self.events), 15)
+        self.daily_responses()
+        self.invoke(self.scheduled("2010-09-27"))
+        earlier = self.invoke(self.scheduled(DAY))
+        self.assertEqual((earlier["job"], earlier["status"]), ("daily-" + DAY, "completed"))
+        self.assertEqual(len(self.events), 30)
 
     def test_delayed_scheduled_duplicate_acknowledges_its_own_date(self):
         self.objects.setting = "daily"
@@ -481,6 +672,13 @@ class HostedTests(unittest.TestCase):
                       {**self.admit, "budget": True}, {"operation": "delete"}):
             with self.assertRaises(ValueError):
                 self.invoke(event)
+
+    def test_scheduled_allowance_is_not_a_manual_budget_or_event_field(self):
+        extension = {"operation": "resume", "job": "daily-" + DAY, "request_id": "extra"}
+        for event in ({**self.admit, "budget": 101}, {**self.scheduled(DAY), "budget": 150},
+                      {**extension, "additional_budget": 101}):
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                scope(event)
 
     def test_real_transport_with_loopback_and_private_fields_filtered(self):
         routes = {request_path("catalog", "upcoming"): (200, [], {}),

@@ -12,7 +12,7 @@ The [production rollout](https://github.com/CraigDevJohnson/soccer/issues/101) d
 
 - Verify the [Python client](https://github.com/CraigDevJohnson/soccer/issues/98) in the CLI and worker against the [request and recovery contract](../research/bruno-collector-bridge.md).
 - [Test conditional S3 writes](https://github.com/CraigDevJohnson/soccer/issues/99). A conflicting write or failed readback must leave the previous verified generation available.
-- [Verify the daily request budget](https://github.com/CraigDevJohnson/soccer/issues/100). The [December 2 to 15 refresh on the Mac](../../README.md#what-the-archive-shows) needed at least 140 requests for 14 dates, one catalog and 125 divisions. It stopped at 100 with 40 divisions pending. The hosted daily job currently has the same limit.
+- [Verify the daily request budget](https://github.com/CraigDevJohnson/soccer/issues/100). The [December 2 to 15 refresh on the Mac](../../README.md#what-the-archive-shows) needed at least 140 requests for 14 dates, one catalog and 125 divisions. It stopped at 100 with 40 divisions pending. The [new daily budget](#check-a-daily-refresh) covers this workload with ten attempts to spare.
 
 This decision does not authorize spending, deployment, data transfer, live collection or scheduling. Obtain the approvals below before each live step.
 
@@ -52,7 +52,7 @@ Coordinate the sole live writer before any job. Stop local collection, check tha
 
 Dispatch **Soccer archive activation** on `main`. Mode `off` closes the request gate. Mode `manual` allows explicit jobs. Mode `daily` is production-only. Shutting off collection prevents further requests at the next gate check. Allow an already-started request to finish. Before enabling a writer, activation checks that the other environment is off, its job is idle or finished, and its provider backoff has elapsed. An unreadable peer or a queued daily job blocks the switch. Keep the Mac writer stopped independently.
 
-Dispatch **Soccer archive**, operation `run`, with a JSON job. Each job has one end date, up to 28 inclusive dates, the upcoming catalog and discovered divisions. A new manual job must advance the latest admitted date. Repeat the current request with the same date, window and initial budget to continue it. The initial budget is 1 to 100 total upstream attempts. The worker reserves each attempt before HTTP, including retries. It retains sanitized outcomes and provider backoff before issuing another request.
+Dispatch **Soccer archive**, operation `run`, with a JSON job. Each job has one end date, up to 28 inclusive dates, the upcoming catalog and discovered divisions. A new manual job must advance the latest admitted date. Repeat the current request with the same date, window and initial budget to continue it. The initial manual budget is 1 to 100 upstream attempts. Each approved extension adds 1 to 100 attempts to that job. The worker reserves each attempt before HTTP, including retries. It retains sanitized outcomes and provider backoff before issuing another request.
 
 | Job input | Result |
 | --- | --- |
@@ -65,13 +65,36 @@ Dispatch **Soccer archive**, operation `run`, with a JSON job. Each job has one 
 
 `completed_with_gaps` retains unavailable records. A job paused for budget can receive an explicit extension or be retired. Retirement works with collection off and preserves the job’s spent budget and provider backoff. The result reports `retired` and each unfinished member records an `operator_retired` gap. An interrupted attempt still counts. A provider authentication refusal stops work for operator review. The worker uses the same Python client and fixed public Boise endpoints as the CLI. Only one invocation runs at a time. On retry it restores the base generation and replays the job's S3 journal in order. Publication verifies stored bytes before conditionally advancing the active pointer. A conflicting pointer requires reconciliation.
 
-The worker records overlapping scheduled occurrences under `queued_daily` and processes them in date order. A manual job can satisfy the daily occurrence only when its date, window and initial budget match. Use the returned `job` identifier for retirement or a budget extension. A plain `resume` with collection enabled can continue queued dates.
+The worker queues overlapping dates in `queued_daily` and processes them in date order. A new manual job cannot replace the daily job for the same date. Existing jobs keep their original budgets and identities across an upgrade.
 
 Keep dev collection off throughout cutover. Exercise the worker against loopback fixtures, then use `import` and `verify` in dev to rehearse the transfer. With the Mac writer frozen, stage the final Mac generation using the approved production staging role. Run `import`, `verify` and `verify-recovery` in production and confirm they report that generation ID.
 
 Run the first live trial in production so its observations become part of the authoritative archive. Set production to `manual`, approve a dated refresh with a small request budget, and inspect its observations, gaps, request count, runtime and peak memory. Restore that published generation through `verify-recovery`.
 
-Review the trial, cost and request budget before approving `daily`. The schedule targets 04:00 America/Boise for the previous 13 dates, the current date and the upcoming catalog. If a job exhausts its budget, later dates wait until an operator extends or retires the job. Confirm that consecutive scheduled runs advance the active generation without manual extensions. Verify recovery and check the latest successful fetch dates for the divisions covered.
+Review the trial, cost and request budget before approving `daily`. The schedule targets 04:00 America/Boise for the previous 13 dates, the current date and the upcoming catalog. Confirm that consecutive scheduled dates advance the active generation without manual extensions.
+
+## Check a daily refresh
+
+Each new scheduled job reserves up to **150 attempts**. One catalog, 14 dates and 125 divisions use 140, leaving ten for additional divisions or retries. A duplicate trigger adds no allowance. One invocation can work on two dates, so two full daily budgets allow up to 300 attempts. Requests run one at a time with at least one second between them. A deadline or provider backoff can stop the invocation sooner.
+
+1. In **Soccer archive**, choose `run` with `{"operation":"status"}`. Check the job summary for `job`, `status`, `spent`, `budget` and `queued_daily`. A successful workflow can still report `paused_budget`.
+2. At a pause, the previous generation stays active. Check `base_generation` and `base_snapshot_as_of`. The worker derives `base_age_seconds` from the verified manifest’s `snapshot_as_of` timestamp at each status read. This measures archive age, which can differ from the age of individual standings. If the age is unknown, `base_age_unknown` gives the reason. An older checkpoint can show `not_recorded`, an empty baseline `empty_archive` and a timestamp ahead of the worker clock `clock_skew`.
+3. Wait until `next_request_at` and investigate any interrupted attempt. A plain `resume` cannot increase the budget. With approval, use the [extension or retirement input](#run-one-bounded-refresh) with the exact returned `job`. Reuse the same `request_id` when retrying an extension. After completion, use `resume` with collection enabled if dates remain queued.
+4. For `completed` or `completed_with_gaps`, compare the returned `generation` with the ID restored by the `verify` operation. In production, also [verify recovery](#verify-the-independent-production-copy). Check `gaps` before relying on the latest standings.
+
+In a private restore of that generation, check each division in the latest job. Keep the output private. A skipped division can retain an older successful fetch. A null time means no successful fetch on record.
+
+```sh
+sqlite3 -readonly -csv -header "$restore_dir/collector.sqlite3" <<'SQL'
+SELECT j.job_id, j.key AS division, j.status, j.skip_reason,
+       datetime(r.last_success_at, 'unixepoch') AS last_success_utc
+FROM refresh_job_resources AS j
+JOIN resources AS r USING (kind, key)
+WHERE j.job_id = (SELECT id FROM refresh_jobs ORDER BY rowid DESC LIMIT 1)
+  AND j.kind = 'division'
+ORDER BY j.status, j.key;
+SQL
+```
 
 ## Verify the independent production copy
 
