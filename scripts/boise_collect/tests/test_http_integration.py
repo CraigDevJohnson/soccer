@@ -1,5 +1,3 @@
-"""Exercise the installed Bruno transport through the public collector CLI."""
-
 from __future__ import annotations
 
 from contextlib import closing
@@ -13,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -27,7 +26,7 @@ NEXT_DAY = "2010-09-27"
 PRIVATE_MARKER = "DO-NOT-STORE-ME"
 
 
-class BrunoIntegrationTests(unittest.TestCase):
+class HTTPIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name) / "archive"
@@ -38,6 +37,7 @@ class BrunoIntegrationTests(unittest.TestCase):
     def cli(self, command, *args, expected):
         environment = dict(
             os.environ,
+            PATH=str(self.root / "no-tools"),
             HTTP_PROXY="http://unusable.invalid:9",
             HTTPS_PROXY="http://unusable.invalid:9",
             ALL_PROXY="http://unusable.invalid:9",
@@ -175,6 +175,62 @@ class BrunoIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(server.calls), 1)
                 self.assertEqual(result["resource_states"], {outcome: 1})
                 self.assert_no_failed_evidence()
+
+    def test_partial_body_cannot_commit_a_valid_json_prefix(self):
+        def truncated(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Length", "100")
+            handler.send_header("Retry-After", "600")
+            handler.end_headers()
+            handler.wfile.write(b'{"data":{}}')
+
+        with FixtureServer({request_path("day", DAY): truncated}) as server:
+            first = self.scan(server)
+            self.assertEqual(first["resource_states"], {"failed": 1})
+            self.assertEqual(self.rows("SELECT http_status, error_code, body_sha256 FROM attempts"),
+                             [{"http_status": 200, "error_code": "network_error", "body_sha256": None}])
+            self.assertGreater(first["next_request_at"], time.time() + 500)
+            self.assertEqual(self.cli("resume", expected=2)["requests"], 0)
+            self.assertEqual(len(server.calls), 1)
+        self.assert_no_failed_evidence()
+
+    def test_sigterm_interrupts_the_request_and_resume_finishes_the_day(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def stall(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Length", "100")
+            handler.end_headers()
+            handler.wfile.write(b'{"data":')
+            started.set()
+            release.wait(15)
+
+        path = request_path("day", DAY)
+        with FixtureServer({path: stall}) as server:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "scripts.boise_collect", "scan",
+                 "--data-dir", str(self.root), "--base-url", server.origin,
+                 "--start", DAY, "--end", DAY, "--delay", "0.001"],
+                cwd=REPOSITORY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertTrue(started.wait(10))
+                process.terminate()
+                stdout, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 130, stdout + stderr)
+                self.assertIn("Interrupted; committed work is retained.", stderr)
+            finally:
+                release.set()
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+            self.assertEqual(self.rows("SELECT * FROM snapshots"), [])
+            server.routes[path] = (200, {"data": {}}, {})
+            self.assertEqual(self.cli("resume", expected=0)["successes"], 1)
+            self.assertEqual([p for p, _ in server.calls], [path, path])
+        self.assertEqual(self.rows("SELECT outcome FROM attempts ORDER BY id"),
+                         [{"outcome": "interrupted"}, {"outcome": "success"}])
 
     def test_wrong_discovered_division_identity_and_facility_are_rejected(self):
         for field in ("UDivSeasonID", "FacilityID"):

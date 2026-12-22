@@ -256,8 +256,6 @@ def collect(
             try:
                 response = client.get(kind, key)
             finally:
-                # Runner startup varies. Space requests from completion as well,
-                # so a faster next subprocess cannot compress the actual HTTP gap.
                 store.set_next_request_at(max(store.next_request_at(), clock() + delay))
         except FetchError as exc:
             status = exc.status

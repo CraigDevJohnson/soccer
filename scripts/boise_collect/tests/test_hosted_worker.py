@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from scripts.boise_collect.collector import ORIGIN, Response, request_path
-from scripts.boise_collect.bruno_client import BrunoClient
+from scripts.boise_collect.http_client import HTTPClient
 from scripts.boise_collect.hosted import ACTIVE, WORKER, Conflict, Generations, run, scope
 from scripts.boise_collect.publication import export_generation, restore_generation
 from scripts.boise_collect.report import write_report
@@ -471,7 +471,7 @@ class HostedTests(unittest.TestCase):
     def test_deadline_does_not_start_a_request_and_status_is_read_only(self):
         self.assertEqual(self.invoke({"operation": "status"}), {"status": "idle"})
         self.assertNotIn(WORKER, self.objects.data)
-        self.assertEqual(self.invoke(remaining=lambda: 10)["spent"], 0)
+        self.assertEqual(self.invoke(remaining=lambda: 214)["spent"], 0)
         self.assertEqual(self.events, [])
 
     def test_event_allowlist_and_boise_time(self):
@@ -486,14 +486,14 @@ class HostedTests(unittest.TestCase):
         routes = {request_path("catalog", "upcoming"): (200, [], {}),
                   request_path("day", DAY): (200, {"data": {}}, {})}
         with FixtureServer(routes) as server:
-            transport = BrunoClient(server.origin)
+            transport = HTTPClient(server.origin)
             # The test pipes the port-bound loopback transport into the same
             # collector that validates the staged production-origin manifest.
             class LocalTransport:
                 base_url = ORIGIN
                 get = staticmethod(transport.get)
 
-            self.assertEqual(self.invoke(client=LocalTransport())["status"], "completed")
+            self.assertEqual(self.invoke(remaining=lambda: 215, client=LocalTransport())["status"], "completed")
             self.assertEqual(len(server.calls), 2)
             for _, headers in server.calls:
                 self.assertTrue({"authorization", "cookie"}.isdisjoint(key.lower() for key in headers))

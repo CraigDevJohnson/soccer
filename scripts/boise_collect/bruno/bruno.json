@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "name": "Boise public archive transport",
+  "name": "Boise public archive workbench",
   "type": "collection",
   "ignore": ["node_modules", ".git"]
 }

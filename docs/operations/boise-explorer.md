@@ -144,8 +144,9 @@ task collector:test
 
 `explorer:run` accepts `LPS_DATA_DIR` and extra arguments, for example
 `task explorer:run -- --port 8768`. The tests use temporary synthetic archives,
-not live collection. The complete collector suite also needs the locally pinned
-Bruno runtime installed by `task collector:setup`.
+not live collection. The Python suite runs with `task collector:test`.
+`task explorer:test` also runs `task explorer:check`, which needs Node.js
+to check the JavaScript syntax.
 
 After committing verified changes, `task collector:install` installs both the
 collector and explorer launchers. It validates their help entry points before

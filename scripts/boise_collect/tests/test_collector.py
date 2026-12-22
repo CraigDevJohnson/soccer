@@ -21,7 +21,7 @@ from scripts.boise_collect.collector import (
     ORIGIN, Response, collect, queue_refresh, request_path,
     retry_deadline, validated_origin, writer_lock,
 )
-from scripts.boise_collect.bruno_client import BrunoClient
+from scripts.boise_collect.http_client import HTTPClient
 from scripts.boise_collect.model import parse_response
 from scripts.boise_collect.report import build_report
 from scripts.boise_collect.store import Store
@@ -103,7 +103,10 @@ class FixtureServer:
 
             def do_GET(self):
                 parent.calls.append((self.path, dict(self.headers)))
-                status, body, headers = parent.routes.get(self.path, (404, {}, {}))
+                route = parent.routes.get(self.path, (404, {}, {}))
+                if callable(route):
+                    return route(self)
+                status, body, headers = route
                 raw = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
                 for key, value in headers.items():
@@ -237,7 +240,7 @@ class CollectorTests(unittest.TestCase):
         store.close()
         stdout, stderr = io.StringIO(), io.StringIO()
         client = Client(self.clock, [response(division_body(12))])
-        with patch("scripts.boise_collect.__main__.BrunoClient", return_value=client), redirect_stdout(stdout), redirect_stderr(stderr):
+        with patch("scripts.boise_collect.__main__.HTTPClient", return_value=client), redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli_main(["resume", "--data-dir", str(self.root), "--delay", "0.001",
                              "--defer-division", "11", "--defer-division", "11"])
         self.assertEqual(code, 0, stderr.getvalue() + stdout.getvalue())
@@ -250,7 +253,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(report["ledger"]["resource_states"]["failed"], 1)
         self.assertFalse(report["inventory_complete_for_declared_interval"])
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch("scripts.boise_collect.__main__.BrunoClient", return_value=Client(self.clock, [])), redirect_stdout(stdout), redirect_stderr(stderr):
+        with patch("scripts.boise_collect.__main__.HTTPClient", return_value=Client(self.clock, [])), redirect_stdout(stdout), redirect_stderr(stderr):
             code = cli_main(["scan", "--data-dir", str(self.root), "--start", "2020-01-01",
                              "--end", "2020-01-01", "--defer-division", "999"])
         self.assertEqual(code, 1)
@@ -261,14 +264,13 @@ class CollectorTests(unittest.TestCase):
             cli_parser().parse_args(["refresh", "--data-dir", str(self.root), "--defer-division", "11"])
         self.assertEqual(raised.exception.code, 2)
 
-    def test_pacing_accounts_for_variable_bruno_startup(self):
+    def test_pacing_waits_for_the_previous_request_to_finish(self):
         store = self.store()
         store.queue_interval(date.fromisoformat(DAY), date.fromisoformat(DAY))
         clock = self.clock
 
         class DelayedClient(Client):
             def get(self, kind, key):
-                # First runner startup is slower; calls records actual HTTP starts.
                 clock.value += 2 if not self.calls else 0
                 return super().get(kind, key)
 
@@ -462,16 +464,16 @@ class CollectorTests(unittest.TestCase):
     def test_redirect_is_not_followed(self):
         routes = {request_path("day", DAY): (302, b"private response", {"Location": "/unexpected"})}
         with FixtureServer(routes) as server:
-            reply = BrunoClient(server.origin).get("day", DAY)
+            reply = HTTPClient(server.origin).get("day", DAY)
             self.assertEqual(reply.status, 302)
             self.assertEqual(len(server.calls), 1)
 
     def test_oversized_body_does_not_discard_server_retry_after(self):
         routes = {request_path("day", DAY): (503, b"x" * 101, {"Retry-After": "120"})}
-        with FixtureServer(routes) as server, patch("scripts.boise_collect.bruno_client.MAX_BODY", 100):
+        with FixtureServer(routes) as server, patch("scripts.boise_collect.http_client.MAX_BODY", 100):
             store = Store(self.root, server.origin)
             store.queue_interval(date(2010, 9, 26), date(2010, 9, 27))
-            result = self.run_collect(store, BrunoClient(server.origin))
+            result = self.run_collect(store, HTTPClient(server.origin))
             self.assertEqual(result["requests"], 1)
             self.assertEqual(store.next_request_at(), self.clock.time() + 120)
             attempt = store.conn.execute("SELECT * FROM attempts").fetchone()
@@ -496,10 +498,10 @@ class CollectorTests(unittest.TestCase):
 
     def test_oversized_authentication_refusal_still_stops_the_run(self):
         routes = {request_path("day", DAY): (401, b"x" * 101, {})}
-        with FixtureServer(routes) as server, patch("scripts.boise_collect.bruno_client.MAX_BODY", 100):
+        with FixtureServer(routes) as server, patch("scripts.boise_collect.http_client.MAX_BODY", 100):
             store = Store(self.root, server.origin)
             store.queue_interval(date(2010, 9, 26), date(2010, 9, 27))
-            result = self.run_collect(store, BrunoClient(server.origin))
+            result = self.run_collect(store, HTTPClient(server.origin))
             self.assertEqual(result["requests"], 1)
             self.assertEqual(result["reason"], "blocked")
             self.assertEqual(result["resource_states"], {"blocked": 1, "pending": 1})

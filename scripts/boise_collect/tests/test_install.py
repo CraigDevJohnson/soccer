@@ -35,8 +35,7 @@ class InstallTests(unittest.TestCase):
         (collector / "tests/not-installed.py").write_text("# fixture\n")
         bruno = collector / "bruno"
         bruno.mkdir()
-        (bruno / "package.json").write_text(json.dumps({"dependencies": {"@usebruno/cli": "4.4.0"}}))
-        (bruno / "package-lock.json").write_text("{}")
+        (bruno / "day.bru").write_text("meta {\n  name: day\n}\n")
         for document in DOCUMENTS:
             destination = self.source / document
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -47,32 +46,14 @@ class InstallTests(unittest.TestCase):
         self.commit()
         self.bin = self.root / "tools"
         self.bin.mkdir()
-        self.calls = self.root / "npm-calls"
-        self.fail_npm = self.root / "npm-fails"
-        self.executable("node", """import sys
-print('v26.13.0' if sys.argv[1:] == ['--version'] else '4.4.0')
-""")
-        self.executable("npm", f"""from pathlib import Path
-import json, sys
-if sys.argv[1:] == ['--version']:
-    print('11.20.0')
-    raise SystemExit(0)
-if Path({str(self.fail_npm)!r}).exists():
-    raise SystemExit(1)
-with Path({str(self.calls)!r}).open('a') as handle:
-    handle.write(json.dumps(sys.argv[1:]) + '\\n')
-binary = Path('node_modules/.bin/bru')
-binary.parent.mkdir(parents=True)
-binary.write_text('// mock npm-installed CLI\\n')
-""")
-        self.environment = patch.dict(os.environ, {"PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "")})
+        git = shutil.which("git")
+        self.assertIsNotNone(git)
+        (self.bin / "git").symlink_to(git)
+        self.environment = patch.dict(os.environ, {"PATH": str(self.bin)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
-
-    def executable(self, name, body):
-        path = self.bin / name
-        path.write_text(f"#!{sys.executable}\n" + body)
-        path.chmod(0o755)
+        for name in ("node", "npm", "bru"):
+            self.assertIsNone(shutil.which(name))
 
     def git(self, *arguments):
         result = subprocess.run(["git", *arguments], cwd=self.source, capture_output=True, check=True)
@@ -98,7 +79,12 @@ binary.write_text('// mock npm-installed CLI\\n')
         self.assertEqual(release.name, self.git("rev-parse", "HEAD"))
         self.assertFalse((release / "scripts/boise_collect/tests").exists())
         self.assertFalse((release / "unrelated.txt").exists())
-        self.assertEqual(json.loads(self.calls.read_text()), ["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        self.assertFalse((release / "scripts/boise_collect/bruno").exists())
+        for guide in DOCUMENTS:
+            self.assertEqual((release / guide).read_text(), (self.source / guide).read_text())
+        provenance = json.loads((release / "release.json").read_text())
+        self.assertEqual(provenance["python"], str(Path(sys.executable).resolve()))
+        self.assertEqual(sorted(provenance), ["commit", "files", "python"])
         self.assertIn("scan", self.run_launcher(launcher, "--help").stdout)
         explorer = launcher.parent / "lps-boise-explorer"
         self.assertIn("--port", self.run_launcher(explorer, "--help").stdout)
@@ -121,10 +107,12 @@ binary.write_text('// mock npm-installed CLI\\n')
         data = self.prefix / "data/boise-history/keep.txt"
         data.write_text("existing dataset\n")
         first_release = (self.prefix / "current").resolve()
+        provenance_time = (first_release / "release.json").stat().st_mtime_ns
         self.assertEqual(install(self.prefix, source=self.source), launcher)
         self.assertEqual((self.prefix / "current").resolve(), first_release)
         self.assertEqual(data.read_text(), "existing dataset\n")
-        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.assertEqual(list((self.prefix / "releases").iterdir()), [first_release])
+        self.assertEqual((first_release / "release.json").stat().st_mtime_ns, provenance_time)
 
     def test_explorer_launcher_defaults_to_durable_data_and_preserves_explicit_arguments(self):
         # A tiny CLI receiver isolates argument forwarding from the HTTP server.
@@ -167,11 +155,9 @@ binary.write_text('// mock npm-installed CLI\\n')
         original_launcher = launcher.read_bytes()
         explorer = launcher.parent / "lps-boise-explorer"
         original_explorer = explorer.read_bytes()
-        with (self.source / "scripts/boise_collect/__main__.py").open("a") as handle:
-            handle.write("\n# next committed release\n")
+        (self.source / "scripts/boise_collect/__main__.py").write_text("raise RuntimeError('fixture failure')\n")
         self.commit()
-        self.fail_npm.touch()
-        with self.assertRaisesRegex(ValueError, "npm ci failed"):
+        with self.assertRaisesRegex(ValueError, "failed with exit code"):
             install(self.prefix, source=self.source)
         self.assertEqual((self.prefix / "current").resolve(), previous)
         self.assertEqual(launcher.read_bytes(), original_launcher)
@@ -191,6 +177,21 @@ binary.write_text('// mock npm-installed CLI\\n')
         self.assertEqual(list((self.prefix / "releases").iterdir()), [previous])
         for path, content in original.items():
             self.assertEqual(path.read_bytes(), content)
+
+    def test_install_without_the_manual_collection(self):
+        shutil.rmtree(self.source / "scripts/boise_collect/bruno")
+        self.commit()
+        install(self.prefix, source=self.source)
+        release = (self.prefix / "current").resolve()
+        self.assertFalse((release / "scripts/boise_collect/bruno").exists())
+        self.assertTrue((release / "docs/research/bruno-collector-bridge.md").is_file())
+
+    def test_incomplete_source_is_refused_before_creating_prefix(self):
+        (self.source / "docs/research/bruno-collector-bridge.md").unlink()
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "missing its entrypoint or runbook"):
+            install(self.prefix, source=self.source)
+        self.assertFalse(self.prefix.exists())
 
     def test_optional_explorer_guide_is_copied_and_dirty_edits_block_install(self):
         guide = self.source / OPTIONAL_DOCUMENTS[0]

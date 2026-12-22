@@ -1,16 +1,16 @@
 # Local Boise history collector
 
-The collector builds an evidence-backed local inventory from the public LPS API. Bruno CLI **4.4.0** executes each HTTP request. Python **3.11 or newer** owns the durable queue, pacing, validation, SQLite and sanitized evidence. Python uses only the standard library. The collector does not serve a screen, change the calendar backend, contact LPS staff, configure AWS, or start a scheduled job.
+The collector archives public Boise league data, sanitized evidence and coverage reports. The CLI and hosted worker make requests with the Python standard library. Use Python 3.11 or newer.
 
-For development, install Node.js 24+ and run `task collector:setup` once. This installs the locked Bruno dependency locally without lifecycle scripts or live collection. Run the commands below from this repository's root. For a durable Mac installation outside a disposable worktree, follow [local setup](boise-collector-local-setup.md).
+Run the commands below from the repository root. For an installation outside a disposable worktree, follow [local setup](boise-collector-local-setup.md).
 
 ## Request execution
 
-The collector invokes its own small, checked-in Bruno collection, isolated from the personal collection under `Documents/bruno`. It does not load that collection's environments, native secrets, cookies or proxy configuration. There is no Python HTTP fallback. Missing or malformed Bruno output and subprocess failure remain failed attempts, never successful empty dates.
+The [Python client](../research/bruno-collector-bridge.md) sends one GET for each queued resource. It accepts the fixed public LPS origin or a loopback HTTP fixture. It sends no credentials or cookies, ignores proxies and returns redirect statuses without following them.
 
-The bridge uses Developer Mode for access to Bruno's exact response buffer. Only the trusted collector request script runs in that mode. Python captures the result in bounded memory; no raw response reports are written. The request disables redirects and response decompression, asks for identity encoding, and limits the response to 8 MiB. A malformed or unexpectedly encoded response fails validation. HTTP status and `Retry-After` survive response-size failures. Python persists the server deadline before completing the failed attempt.
+The `--timeout` limit covers the whole request, including slow transfers. The CLI and worker run requests on the main thread. If another timer already uses `SIGALRM`, collection records `request_deadline_unavailable` before sending a request.
 
-The runtime is version-locked because exact buffers and transfer limits use Bruno's request/response internals. Upgrade Bruno only with the offline transport and CLI acceptance tests. The [bridge contract](../research/bruno-collector-bridge.md) records this dependency and its validation requirements.
+Each response is limited to 8 MiB. The client requests identity encoding and keeps the original bytes in memory until validation. The collector records the body hash and saves only sanitized evidence. A truncated response cannot count as an empty schedule. Even when a response exceeds the limit, its HTTP status and `Retry-After` still apply.
 
 ## Start with an explicit interval
 
@@ -34,7 +34,7 @@ python3 -m scripts.boise_collect report --data-dir dist/boise-history
 
 Committed successful work is skipped across restarts. An interrupted, uncommitted request is marked `interrupted` in the attempt ledger and may be fetched again. Repeating `scan` for the same dates does not reset their checkpoints; adding an overlapping interval queues only previously unseen dates. `resume` processes all outstanding work in the data directory.
 
-Ctrl-C and SIGTERM stop the Bruno runner and return interruption code 130. Resume recovers the unfinished attempt while retaining committed snapshots.
+Ctrl-C and SIGTERM interrupt collection and return exit code 130. Resume recovers the unfinished attempt while retaining committed snapshots.
 
 The full example interval from the investigation is **2010-01-01 through 2026-10-12** (6,129 dates). To register and begin it, deliberately pass those dates with a bounded budget:
 
@@ -63,7 +63,7 @@ named job. The installed launcher's default data directory is the durable archiv
   --job-id refresh-2026-11-11 --max-requests 100 --delay 1 --timeout 60
 ```
 
-These commands make live requests through Bruno. The job records its date range,
+These commands make live requests. The job records its date range,
 catalog choice and resource membership in SQLite. It collects the catalog and
 days before refreshing their discovered divisions, including previously known
 division references. A resource is refreshed once per job; new crossovers and
@@ -148,7 +148,7 @@ python3 -m scripts.boise_collect resume --data-dir dist/boise-history
 
 `retry` only requeues an existing resource; it does not make a request itself and cannot introduce an undiscovered division. It preserves both resource and global server backoff deadlines. After an interruption, use `resume` first to recover the in-flight attempt.
 
-After diagnosing a division that repeatedly returns a server error, `scan` and `resume` accept a repeatable `--defer-division ID` option. The division must already have a verified discovery, be in the failed state after at least five attempts, and have a confirmed HTTP 5xx error. Network/Bruno failures, authentication refusals and unexamined divisions cannot be deferred this way.
+After diagnosing a division that repeatedly returns a server error, `scan` and `resume` accept a repeatable `--defer-division ID` option. The division must already have a verified discovery, be in the failed state after at least five attempts, and have a confirmed HTTP 5xx error. Network failures, authentication refusals and unexamined divisions cannot be deferred this way.
 
 ```sh
 python3 -m scripts.boise_collect resume \
@@ -214,9 +214,8 @@ ORDER BY d.season_number, d.id, s.position;
 ## Verification
 
 ```sh
-task collector:setup  # dependency installation only; needed once per checkout
 task collector:test
 task ci
 ```
 
-Tests use saved sanitized samples and local HTTP fixtures; they make no LPS requests. They cover multiple eras, crossover duplication, tournament durations, unpublished standings, misleading score totals, privacy filtering, transactional rollback, interruption, both Retry-After forms, source-origin guards, CLI restart, refresh isolation and report integrity. Bruno transport tests run the real pinned CLI against loopback servers. CI exercises Python 3.11 and 3.15 with Node.js 24. For fixture servers only, `--base-url http://127.0.0.1:PORT` and a shorter `--delay` are allowed. Production credentials, proxies, cookies and redirects are not used.
+Tests use saved sanitized samples and local HTTP fixtures; they make no LPS requests. They cover multiple eras, crossover duplication, tournament durations, unpublished standings, misleading score totals, privacy filtering, transactional rollback, interruption, both Retry-After forms, source-origin guards, CLI restart, refresh isolation and report integrity. The CLI tests use loopback servers on Python 3.11 and 3.15. For fixture servers only, `--base-url http://127.0.0.1:PORT` and a shorter `--delay` are allowed. Production credentials, proxies, cookies and redirects are not used.

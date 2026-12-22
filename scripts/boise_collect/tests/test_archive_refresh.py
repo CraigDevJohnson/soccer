@@ -231,20 +231,20 @@ class ArchiveRefreshTests(unittest.TestCase):
         self.store.set_next_request_at(0)
         self.store.close()
         first_client = Client(self.clock, [response(catalog())])
-        with patch("scripts.boise_collect.__main__.BrunoClient", return_value=first_client), \
+        with patch("scripts.boise_collect.__main__.HTTPClient", return_value=first_client), \
                 patch("scripts.boise_collect.__main__.write_report", return_value={"evidence": {"complete": True}}), \
                 redirect_stdout(io.StringIO()):
             first = main(["refresh", "--data-dir", str(self.root), "--start", DAY, "--end", DAY,
                           "--include-upcoming", "--job-id", "cli", "--max-requests", "1", "--delay", "0.001"])
         self.assertEqual(first, 2)
         second_client = Client(self.clock, [response(day_body()), response(division_body()), response(division_body(12))])
-        with patch("scripts.boise_collect.__main__.BrunoClient", return_value=second_client), \
+        with patch("scripts.boise_collect.__main__.HTTPClient", return_value=second_client), \
                 patch("scripts.boise_collect.__main__.write_report", return_value={"evidence": {"complete": True}}), \
                 redirect_stdout(io.StringIO()):
             second = main(["resume", "--data-dir", str(self.root), "--job-id", "cli", "--delay", "0.001"])
         self.assertEqual(second, 0)
         replay = Client(self.clock, [])
-        with patch("scripts.boise_collect.__main__.BrunoClient", return_value=replay), \
+        with patch("scripts.boise_collect.__main__.HTTPClient", return_value=replay), \
                 patch("scripts.boise_collect.__main__.write_report", return_value={"evidence": {"complete": True}}), \
                 redirect_stdout(io.StringIO()):
             last = main(["refresh", "--data-dir", str(self.root), "--start", DAY, "--end", DAY,
@@ -253,14 +253,14 @@ class ArchiveRefreshTests(unittest.TestCase):
         self.assertEqual(replay.calls, [])
         self.store = Store(self.root, Client.base_url)
 
-    def test_real_bruno_cli_refresh_catalog_budget_and_zero_request_resume(self):
+    def test_cli_refresh_catalog_budget_and_zero_request_resume(self):
         routes = {
             request_path("catalog", "upcoming"): (200, catalog(), {}),
             request_path("day", DAY): (200, day_body(), {}),
             request_path("division", "11"): (200, division_body(), {}),
             request_path("division", "12"): (200, division_body(12), {}),
         }
-        root = self.root / "bruno-fixture"
+        root = self.root / "cli-fixture"
         with FixtureServer(routes) as server:
             Store(root, server.origin).close()
             common = ["--data-dir", str(root), "--job-id", "real-cli", "--max-requests", "2", "--delay", "0.001"]
@@ -331,14 +331,14 @@ class ArchiveRefreshTests(unittest.TestCase):
         self.store.close()
         for args in (["scan", "--start", "2010-09-27", "--end", "2010-09-27"], ["refresh"]):
             stderr = io.StringIO()
-            with patch("scripts.boise_collect.__main__.BrunoClient", return_value=Client(self.clock, [])), redirect_stderr(stderr):
+            with patch("scripts.boise_collect.__main__.HTTPClient", return_value=Client(self.clock, [])), redirect_stderr(stderr):
                 result = main([*args, "--data-dir", str(self.root), "--delay", "0.001"])
             self.assertEqual(result, 1)
             self.assertIn("resume --job-id guarded", stderr.getvalue())
         client = Client(self.clock, [])
         client.get = lambda *args: (_ for _ in ()).throw(KeyboardInterrupt())
         stderr = io.StringIO()
-        with patch("scripts.boise_collect.__main__.BrunoClient", return_value=client), redirect_stderr(stderr):
+        with patch("scripts.boise_collect.__main__.HTTPClient", return_value=client), redirect_stderr(stderr):
             result = main(["resume", "--data-dir", str(self.root), "--delay", "0.001"])
         self.assertEqual(result, 130)
         self.assertIn("resume --job-id guarded", stderr.getvalue())

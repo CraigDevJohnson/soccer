@@ -116,7 +116,7 @@ One JSON line per request with the route pattern (never the path, so link tokens
 
 The archive preserves public Boise game schedules, registrations, official standings and the league's published player-ID leader entries. A failed date or missing score stays unknown. Historical registrations with the same name retain their own IDs. The archive runs independently of the calendar backend.
 
-The [collector](docs/operations/boise-collector.md) keeps SQLite, sanitized source evidence and coverage reports. The [local explorer](docs/operations/boise-explorer.md) browses the dataset on loopback. Its team filter finds games by either participant ID even when the league omits the registration details. Adding an opponent ID compares two registrations and summarizes their meetings from the reported scores. Games can be exported to CSV one page at a time or as every match for the filters. Node 24+, Python 3.11+ and `task collector:setup` install the locked Bruno transport for collection and offline tests.
+The [collector](docs/operations/boise-collector.md) keeps SQLite, sanitized source evidence and coverage reports. The [local explorer](docs/operations/boise-explorer.md) browses the dataset on loopback. Its team filter finds games by either participant ID even when the league omits the registration details. Adding an opponent ID compares two registrations and summarizes their meetings from the reported scores. Games can be exported to CSV one page at a time or as every match for the filters. The collector runs on Python 3.11 or newer with the standard library. The [Bruno requests](docs/research/bruno-collector-bridge.md#manual-checks) remain available for manual checks.
 
 Explorer Coverage checks the last successful snapshot for each source and lists failed checks separately from files skipped at its 16 MiB read limit. The saved coverage report gives the dated result for the whole archive. The explorer, report and archive publisher share the same evidence path, SHA-256 and JSON object checks. Publication also enforces its 64 MiB limit and checks the fields each source may retain.
 
@@ -133,7 +133,7 @@ From November 4 to December 15, 2026, the collector recorded 199,667 observation
 
 ## Running it
 
-The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). For `task ci`, install the [additional prerequisites](CONTRIBUTING.md#working-on-it). The task installs the locked Bruno runtime when needed and tests the collector with local fixtures.
+The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). For `task ci`, install the [additional prerequisites](CONTRIBUTING.md#working-on-it). The task tests collection against local fixtures. Only the explorer's JavaScript syntax check uses Node.js.
 
 ```sh
 task run          # http://127.0.0.1:8081 (SOCCER_ADDR to change)
