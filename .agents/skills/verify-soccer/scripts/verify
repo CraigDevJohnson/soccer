@@ -511,14 +511,8 @@ def start_backend(run, state, prefer_port=None):
     tried = []
     for attempt in range(5):
         port = prefer_port if attempt == 0 and prefer_port else free_port()
-        env = clean_env(
-            {
-                "SOCCER_ADDR": "127.0.0.1:%d" % port,
-                "LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"],
-            }
-        )
-        if state.get("link_base_url"):
-            env["LINK_BASE_URL"] = state["link_base_url"]
+        env = backend_env(state)
+        env["SOCCER_ADDR"] = "127.0.0.1:%d" % port
         with open(run.evidence / "backend.log", "ab") as log:
             proc = subprocess.Popen(
                 [binary],
@@ -1271,7 +1265,7 @@ def cmd_check(args):
                 stdout=log,
                 stderr=log,
                 cwd=str(run.scratch),
-                env=league_env(state),
+                env=backend_env(state),
                 timeout=15,
             )
         except subprocess.TimeoutExpired:
@@ -1393,7 +1387,7 @@ def cmd_invoke(args):
     before_lambda, before_league = size_of(lambda_log), size_of(league_log)
     runtime = LambdaRuntime(events, {"logged": lambda_log, "league_requests": league_log})
     threading.Thread(target=runtime.serve_forever, daemon=True).start()
-    env = league_env(state)
+    env = backend_env(state)
     env["AWS_LAMBDA_RUNTIME_API"] = "127.0.0.1:%d" % runtime.server_address[1]
     with open(lambda_log, "ab") as log:
         proc = subprocess.Popen(
@@ -1447,8 +1441,12 @@ def driven_run(args):
     return run, run.load()
 
 
-def league_env(state):
-    return clean_env({"LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"]})
+def backend_env(state):
+    """What every process of this run's binary starts with, however it is started."""
+    env = clean_env({"LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"]})
+    if state.get("link_base_url"):
+        env["LINK_BASE_URL"] = state["link_base_url"]
+    return env
 
 
 def choice_of(body):
