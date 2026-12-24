@@ -385,7 +385,14 @@ func (c *Client) TeamList(ctx context.Context) ([]Listed, error) {
 			return nil, err
 		}
 	}
-	teams := []Listed{}
+	teams, _ := c.keep(rows)
+	return teams, nil
+}
+
+// keep filters and trims the rows of a Team search as TeamList describes. It
+// also counts the Facility's rows it left out for want of an ID or a name.
+func (c *Client) keep(rows []listedTeam) (teams []Listed, unreadable int) {
+	teams = []Listed{}
 	for _, r := range rows {
 		if r.Dropped {
 			continue
@@ -395,6 +402,7 @@ func (c *Client) TeamList(ctx context.Context) ([]Listed, error) {
 		}
 		id, name := strings.TrimSpace(string(r.UTeamID)), strings.TrimSpace(r.TeamName)
 		if id == "" || name == "" {
+			unreadable++
 			continue
 		}
 		season := strings.TrimSpace(string(r.Season))
@@ -416,7 +424,7 @@ func (c *Client) TeamList(ctx context.Context) ([]Listed, error) {
 			CoachID: strings.TrimSpace(string(r.UCoachID)),
 		})
 	}
-	return teams, nil
+	return teams, unreadable
 }
 
 // sweep runs one search per sweepPrefixes letter or digit and keeps each
