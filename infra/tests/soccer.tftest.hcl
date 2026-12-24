@@ -80,6 +80,10 @@ run "the_league_check_runs_on_a_schedule" {
     error_message = "The rule sends the function the exact event the code runs a league check on (cmd/soccer)."
   }
   assert {
+    condition     = aws_cloudwatch_event_rule.league_check.event_pattern == null && length(aws_cloudwatch_event_target.league_check.dead_letter_config) == 0
+    error_message = "Only the schedule starts the rule, and its target has no dead-letter queue. IAM restricts neither, so this test does (docs/operations/deploy.md)."
+  }
+  assert {
     condition = (
       aws_lambda_permission.league_check.function_name == "soccer-dev-server" &&
       aws_lambda_permission.league_check.action == "lambda:InvokeFunction" &&

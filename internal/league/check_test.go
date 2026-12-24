@@ -94,6 +94,7 @@ func TestCheckFailsWhenTheLeagueDoes(t *testing.T) {
 		{"search refused", leagueAnswer{status: 500}, leagueAnswer{status: 200, body: sampleTeam}, []string{checkSearch}, ErrUnavailable},
 		{"search is not a list", leagueAnswer{status: 200, body: `{"teams": []}`}, leagueAnswer{status: 200, body: sampleTeam}, []string{checkSearch}, ErrUnavailable},
 		{"rows lost their ID", leagueAnswer{status: 200, body: `[{"id": 123456, "team_name": "BANDITS", "FacilityID": 4}]`}, leagueAnswer{status: 200, body: sampleTeam}, []string{checkSearch}, ErrUnavailable},
+		{"rows lost their name", leagueAnswer{status: 200, body: `[{"UTeamID": 123456, "name": "BANDITS", "FacilityID": 4}]`}, leagueAnswer{status: 200, body: sampleTeam}, []string{checkSearch}, ErrUnavailable},
 		{"Team refused", list, leagueAnswer{status: 502}, []string{checkSearch, checkTeam}, ErrUnavailable},
 		{"Team is unreadable", list, leagueAnswer{status: 200, body: `{"data": {}}`}, []string{checkSearch, checkTeam}, ErrUnavailable},
 		{"listed Team is not found", list, leagueAnswer{status: 404, body: `{"message": "team not found"}`}, []string{checkSearch, checkTeam}, ErrTeamNotFound},
