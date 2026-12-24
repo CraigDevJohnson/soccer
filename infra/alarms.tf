@@ -1,7 +1,44 @@
 # Three alarms, one per cause, on the account's alerts topic, which emails
-# Craig: the league failed, the code failed, or Lambda failed.
+# Craig: no league check passes, the code failed, or Lambda failed.
 
-# Keep the LeagueUnavailable metric name to preserve its history.
+# The league_check line comes from the schedule in schedule.tf. The default
+# of 0 makes a period with only a failed check a real zero. With no value
+# there, CloudWatch would look back to older successes.
+resource "aws_cloudwatch_log_metric_filter" "league_check_succeeded" {
+  name           = "${local.name}-league-check-succeeded"
+  log_group_name = aws_cloudwatch_log_group.server.name
+  pattern        = "{ $.msg = \"league_check\" && $.result = \"ok\" }"
+
+  metric_transformation {
+    name          = "LeagueCheckSucceeded"
+    namespace     = "Soccer/Backend/${var.site_environment}"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+# OK must mean that a check succeeded recently. So the alarm watches
+# successes and not failures, and missing data is breaching: a check that
+# stops running turns the alarm red too.
+resource "aws_cloudwatch_metric_alarm" "league_unavailable" {
+  alarm_name          = "${local.name}-league-unavailable"
+  alarm_description   = "No check of the league's schedule service has succeeded for 30 minutes: the league is down, it answers in a shape the code cannot read, or the check is not running. OK means a check succeeded. See docs/operations/deploy.md."
+  namespace           = aws_cloudwatch_log_metric_filter.league_check_succeeded.metric_transformation[0].namespace
+  metric_name         = aws_cloudwatch_log_metric_filter.league_check_succeeded.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = var.league_alarm_notifies ? [var.alert_topic_arn] : []
+  ok_actions          = var.league_alarm_notifies ? [var.alert_topic_arn] : []
+}
+
+# No alarm watches this metric. It counts the requests that failed because
+# the league did, for a reader who may see metrics and not log lines. Keep
+# its name to preserve its history.
 resource "aws_cloudwatch_log_metric_filter" "league_unavailable" {
   name           = "${local.name}-league-unavailable"
   log_group_name = aws_cloudwatch_log_group.server.name
@@ -13,25 +50,6 @@ resource "aws_cloudwatch_log_metric_filter" "league_unavailable" {
     value         = "1"
     default_value = "0"
   }
-}
-
-# The metric only has data when someone asks, so one failed request holds the
-# alarm for two hours: a calendar app that asks again each hour keeps it in
-# ALARM through the outage. It notifies no OK, because it clears when the
-# failed requests stop, which does not show that the league answers again.
-resource "aws_cloudwatch_metric_alarm" "league_unavailable" {
-  alarm_name          = "${local.name}-league-unavailable"
-  alarm_description   = "The league's schedule service did not answer usefully (503). Nothing here needs fixing unless it lasts. The alarm clears two hours after the last failed request and sends no OK, so check the league before trusting it. See docs/operations/deploy.md."
-  namespace           = aws_cloudwatch_log_metric_filter.league_unavailable.metric_transformation[0].namespace
-  metric_name         = aws_cloudwatch_log_metric_filter.league_unavailable.metric_transformation[0].name
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 24
-  datapoints_to_alarm = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = var.league_alarm_notifies ? [var.alert_topic_arn] : []
 }
 
 resource "aws_cloudwatch_log_metric_filter" "internal_error" {

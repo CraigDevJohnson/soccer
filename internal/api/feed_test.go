@@ -82,7 +82,7 @@ func TestFeedFollowsATeamIntoItsNextSession(t *testing.T) {
 
 // A next-Session check that fails or runs out of time leaves the team where
 // it is this fetch. The calendar still answers, and the line it writes is
-// not the one the league alarm counts.
+// not the one the LeagueUnavailable metric counts.
 func TestFeedServesWhenAFollowCheckFails(t *testing.T) {
 	defer func(d time.Duration) { followBudget = d }(followBudget)
 	followBudget = 50 * time.Millisecond

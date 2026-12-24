@@ -85,7 +85,7 @@ variable "alert_topic_arn" {
 }
 
 variable "league_alarm_notifies" {
-  description = "Whether the league alarm notifies the alerts topic. Every deployment asks the same league, so one of them reports an outage for all: production keeps the default, and dev sets false."
+  description = "Whether the league alarm notifies the alerts topic. Every deployment checks the same league, so one of them reports an outage for all: production keeps the default, and dev sets false."
   type        = bool
   default     = true
 }

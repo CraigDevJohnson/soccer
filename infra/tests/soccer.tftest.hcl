@@ -13,6 +13,9 @@ mock_provider "aws" {
   mock_resource "aws_lambda_function" {
     defaults = { arn = "arn:aws:lambda:us-west-2:111122223333:function:soccer-dev-server" }
   }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-west-2:111122223333:rule/soccer-dev-server-league-check" }
+  }
   mock_resource "aws_lambda_function_url" {
     defaults = { function_url = "https://mock.lambda-url.us-west-2.on.aws/" }
   }
@@ -62,6 +65,28 @@ run "only_the_site_role_may_call_the_address" {
   assert {
     condition     = aws_lambda_permission.site_invoke.principal == var.site_role_arn && aws_lambda_permission.site_invoke.action == "lambda:InvokeFunction" && aws_lambda_permission.site_invoke.invoked_via_function_url == true
     error_message = "lambda:InvokeFunction goes to the site's role alone, and only through the URL."
+  }
+}
+
+run "the_league_check_runs_on_a_schedule" {
+  command = plan
+
+  assert {
+    condition     = aws_cloudwatch_event_rule.league_check.name == "soccer-dev-server-league-check" && aws_cloudwatch_event_rule.league_check.schedule_expression == "cron(0/15 * * * ? *)"
+    error_message = "The rule runs every 15 minutes, under a name the deploy role may manage (soccer-<env>-*)."
+  }
+  assert {
+    condition     = aws_cloudwatch_event_target.league_check.rule == "soccer-dev-server-league-check" && aws_cloudwatch_event_target.league_check.arn == "arn:aws:lambda:us-west-2:111122223333:function:soccer-dev-server" && aws_cloudwatch_event_target.league_check.input == "{\"task\":\"league-check\"}"
+    error_message = "The rule sends the function the exact event the code runs a league check on (cmd/soccer)."
+  }
+  assert {
+    condition = (
+      aws_lambda_permission.league_check.function_name == "soccer-dev-server" &&
+      aws_lambda_permission.league_check.action == "lambda:InvokeFunction" &&
+      aws_lambda_permission.league_check.principal == "events.amazonaws.com" &&
+      aws_lambda_permission.league_check.source_arn == "arn:aws:events:us-west-2:111122223333:rule/soccer-dev-server-league-check"
+    )
+    error_message = "EventBridge may start the function for this one rule. With no source_arn, a rule in any account could."
   }
 }
 
@@ -126,7 +151,7 @@ run "each_cause_has_its_own_alarm" {
       aws_cloudwatch_log_metric_filter.league_unavailable.metric_transformation[0].name == "LeagueUnavailable" &&
       aws_cloudwatch_log_metric_filter.league_unavailable.log_group_name == "/aws/lambda/soccer-dev-server"
     )
-    error_message = "The league filter counts league_unavailable messages alone, under the metric name that holds its history."
+    error_message = "The LeagueUnavailable metric counts league_unavailable messages alone, under the name that holds its history."
   }
   assert {
     condition = (
@@ -135,10 +160,6 @@ run "each_cause_has_its_own_alarm" {
       aws_cloudwatch_log_metric_filter.internal_error.log_group_name == "/aws/lambda/soccer-dev-server"
     )
     error_message = "The internal error filter counts the backend's ERROR lines alone."
-  }
-  assert {
-    condition     = aws_cloudwatch_metric_alarm.league_unavailable.namespace == "Soccer/Backend/dev" && aws_cloudwatch_metric_alarm.league_unavailable.metric_name == "LeagueUnavailable"
-    error_message = "The league alarm watches the league filter's metric, one namespace per site environment."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.internal_error.alarm_name == "soccer-dev-server-internal-error" && aws_cloudwatch_metric_alarm.internal_error.namespace == "Soccer/Backend/dev" && aws_cloudwatch_metric_alarm.internal_error.metric_name == "InternalError"
@@ -154,25 +175,43 @@ run "each_cause_has_its_own_alarm" {
   }
 }
 
-run "one_failed_request_holds_the_league_alarm_for_two_hours" {
+run "the_league_alarm_is_green_only_after_a_recent_success" {
   command = plan
 
   assert {
     condition = (
-      aws_cloudwatch_metric_alarm.league_unavailable.period * aws_cloudwatch_metric_alarm.league_unavailable.evaluation_periods == 7200 &&
-      aws_cloudwatch_metric_alarm.league_unavailable.datapoints_to_alarm == 1 &&
-      aws_cloudwatch_metric_alarm.league_unavailable.threshold == 1 &&
-      aws_cloudwatch_metric_alarm.league_unavailable.treat_missing_data == "notBreaching"
+      aws_cloudwatch_log_metric_filter.league_check_succeeded.pattern == "{ $.msg = \"league_check\" && $.result = \"ok\" }" &&
+      aws_cloudwatch_log_metric_filter.league_check_succeeded.log_group_name == "/aws/lambda/soccer-dev-server" &&
+      aws_cloudwatch_log_metric_filter.league_check_succeeded.metric_transformation[0].value == "1"
     )
-    error_message = "One league_unavailable line anywhere in the last two hours keeps the league alarm in ALARM, and a quiet period is not a failure."
+    error_message = "The metric counts the checks that succeeded, and no others."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.league_unavailable.alarm_actions == toset([var.alert_topic_arn])
-    error_message = "The league alarm notifies the account's alerts topic unless a deployment turns that off."
+    condition     = aws_cloudwatch_log_metric_filter.league_check_succeeded.metric_transformation[0].default_value == "0"
+    error_message = "A period that held only a failed check must be a real zero, so CloudWatch does not reach back to older successes."
   }
   assert {
-    condition     = try(length(aws_cloudwatch_metric_alarm.league_unavailable.ok_actions), 0) == 0
-    error_message = "The league alarm clears when failed requests stop, not when the league answers, so it must notify no OK."
+    condition     = aws_cloudwatch_metric_alarm.league_unavailable.alarm_name == "soccer-dev-server-league-unavailable" && aws_cloudwatch_metric_alarm.league_unavailable.namespace == "Soccer/Backend/dev" && aws_cloudwatch_metric_alarm.league_unavailable.metric_name == "LeagueCheckSucceeded"
+    error_message = "The league alarm keeps its name and watches the successful checks, one namespace per site environment."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.league_unavailable.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.league_unavailable.comparison_operator == "LessThanThreshold" &&
+      aws_cloudwatch_metric_alarm.league_unavailable.threshold == 1 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.period == 900 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.evaluation_periods == 2 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.datapoints_to_alarm == 2
+    )
+    error_message = "The league alarm goes red after two 15-minute periods in a row with no successful check, and one success turns it green."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.league_unavailable.treat_missing_data == "breaching"
+    error_message = "A check that stops running must turn the league alarm red."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.league_unavailable.alarm_actions == toset([var.alert_topic_arn]) && aws_cloudwatch_metric_alarm.league_unavailable.ok_actions == toset([var.alert_topic_arn])
+    error_message = "The league alarm notifies the alerts topic when the league goes down and when it is back, unless a deployment turns that off."
   }
 }
 
