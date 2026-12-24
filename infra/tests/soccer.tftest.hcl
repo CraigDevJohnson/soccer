@@ -117,27 +117,79 @@ run "league_settings_are_passed_when_set" {
   }
 }
 
-run "alarms_notify_the_alerts_topic" {
+run "each_cause_has_its_own_alarm" {
   command = plan
 
   assert {
     condition = (
-      aws_cloudwatch_log_metric_filter.league_unavailable.pattern == "{ $.msg = \"league_unavailable\" || $.level = \"ERROR\" }" &&
+      aws_cloudwatch_log_metric_filter.league_unavailable.pattern == "{ $.msg = \"league_unavailable\" }" &&
+      aws_cloudwatch_log_metric_filter.league_unavailable.metric_transformation[0].name == "LeagueUnavailable" &&
       aws_cloudwatch_log_metric_filter.league_unavailable.log_group_name == "/aws/lambda/soccer-dev-server"
     )
-    error_message = "The backend log filter must count league_unavailable messages and ERROR entries."
+    error_message = "The league filter counts league_unavailable messages alone, under the metric name that holds its history."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.internal_error.pattern == "{ $.level = \"ERROR\" }" &&
+      aws_cloudwatch_log_metric_filter.internal_error.metric_transformation[0].name == "InternalError" &&
+      aws_cloudwatch_log_metric_filter.internal_error.log_group_name == "/aws/lambda/soccer-dev-server"
+    )
+    error_message = "The internal error filter counts the backend's ERROR lines alone."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.league_unavailable.namespace == "Soccer/Backend/dev" && aws_cloudwatch_metric_alarm.league_unavailable.metric_name == "LeagueUnavailable"
-    error_message = "The alarm watches the filter's metric, one namespace per site environment."
+    error_message = "The league alarm watches the league filter's metric, one namespace per site environment."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.league_unavailable.alarm_actions == toset([var.alert_topic_arn]) && aws_cloudwatch_metric_alarm.league_unavailable.ok_actions == toset([var.alert_topic_arn])
-    error_message = "The league alarm notifies the account's alerts topic, and clears there too."
+    condition     = aws_cloudwatch_metric_alarm.internal_error.alarm_name == "soccer-dev-server-internal-error" && aws_cloudwatch_metric_alarm.internal_error.namespace == "Soccer/Backend/dev" && aws_cloudwatch_metric_alarm.internal_error.metric_name == "InternalError"
+    error_message = "The internal error alarm watches the internal error filter's metric."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.internal_error.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.internal_error.alarm_actions == toset([var.alert_topic_arn]) && aws_cloudwatch_metric_alarm.internal_error.ok_actions == toset([var.alert_topic_arn])
+    error_message = "One internal error in five minutes notifies the account's alerts topic, and clears there too."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.failing.namespace == "AWS/Lambda" && aws_cloudwatch_metric_alarm.failing.metric_name == "Errors" && aws_cloudwatch_metric_alarm.failing.dimensions["FunctionName"] == "soccer-dev-server" && aws_cloudwatch_metric_alarm.failing.alarm_actions == toset([var.alert_topic_arn])
     error_message = "The failing alarm watches this function's Lambda errors and notifies the alerts topic."
+  }
+}
+
+run "one_failed_request_holds_the_league_alarm_for_two_hours" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.league_unavailable.period * aws_cloudwatch_metric_alarm.league_unavailable.evaluation_periods == 7200 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.datapoints_to_alarm == 1 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.threshold == 1 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.treat_missing_data == "notBreaching"
+    )
+    error_message = "One league_unavailable line anywhere in the last two hours keeps the league alarm in ALARM, and a quiet period is not a failure."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.league_unavailable.alarm_actions == toset([var.alert_topic_arn])
+    error_message = "The league alarm notifies the account's alerts topic unless a deployment turns that off."
+  }
+  assert {
+    condition     = try(length(aws_cloudwatch_metric_alarm.league_unavailable.ok_actions), 0) == 0
+    error_message = "The league alarm clears when failed requests stop, not when the league answers, so it must notify no OK."
+  }
+}
+
+run "a_deployment_can_leave_the_league_alarm_silent" {
+  command = plan
+
+  variables {
+    league_alarm_notifies = false
+  }
+
+  assert {
+    condition     = try(length(aws_cloudwatch_metric_alarm.league_unavailable.alarm_actions), 0) == 0 && try(length(aws_cloudwatch_metric_alarm.league_unavailable.ok_actions), 0) == 0
+    error_message = "With league_alarm_notifies off, the league alarm notifies nothing."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.internal_error.alarm_actions == toset([var.alert_topic_arn]) && aws_cloudwatch_metric_alarm.failing.alarm_actions == toset([var.alert_topic_arn])
+    error_message = "Turning the league alarm's notice off leaves the code's own alarms notifying."
   }
 }
 

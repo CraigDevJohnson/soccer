@@ -84,6 +84,12 @@ variable "alert_topic_arn" {
   }
 }
 
+variable "league_alarm_notifies" {
+  description = "Whether the league alarm notifies the alerts topic. Every deployment asks the same league, so one of them reports an outage for all: production keeps the default, and dev sets false."
+  type        = bool
+  default     = true
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary for the function's role: soccer-server-boundary-<site_environment> from infra/bootstrap. The deploy role may only create or change the role while it carries that boundary, so every deployment in infra/environments sets it. Unset only for a deployment made with the admin profile alone."
   type        = string

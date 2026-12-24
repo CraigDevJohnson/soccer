@@ -62,14 +62,15 @@ Each variable is set in its environment only, never for the whole repository. Gi
 | Two function permissions | `AllowSiteThroughFunctionUrl`, `AllowSiteInvokeThroughFunctionUrl` | `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` for the site's role alone, the second only through the URL |
 | IAM role and inline policy | `soccer-<env>-server`, `logs` | Lambda's execution role, inside `soccer-server-boundary-<env>`; it may write its own log group and nothing else |
 | Log group | `/aws/lambda/soccer-<env>-server` | The code's JSON log lines, kept 30 days |
-| Metric filter and alarm | `soccer-<env>-server-league-unavailable` | The `LeagueUnavailable` metric counts log lines with `msg` set to `league_unavailable` (503) or `level` set to `ERROR` (500). One match in five minutes triggers the alarm. |
+| Metric filter and alarm | `soccer-<env>-server-league-unavailable` | The `LeagueUnavailable` metric counts log lines with `msg` set to `league_unavailable` (503). One match holds the alarm for two hours. It notifies in production only and sends no OK. |
+| Metric filter and alarm | `soccer-<env>-server-internal-error` | The `InternalError` metric counts log lines with `level` set to `ERROR` (500). One match in five minutes triggers the alarm. |
 | Alarm | `soccer-<env>-server-failing` | Lambda errors: a crash or a run that hit the timeout |
 
 The inputs are committed, one file each per deployment: `infra/environments/<env>.tfvars` (the account, the site's role, where the site serves Session links, the alerts topic, the boundary and the site's cost tag) and `infra/environments/<env>.tfbackend` (the state, in the site's state bucket under `soccer/<env>/terraform.tfstate`, with the bucket's native lock file). None of it is secret, and keeping it in Git means a deploy can never undo a value only one computer knew. A change to where the site serves Session links is a change to `link_base_url` in that environment's file and a merge: the function's environment changes, nothing else.
 
 The site's role is the only principal the function grants a call to. AWS also lets a principal in the same account call the URL when its own identity policy allows `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`; the account's workload roles and the deploy roles carry neither (aws-design G7), and the administrator profile does. Unsigned requests get a 403.
 
-Both alarms notify the workloads account's existing `alerts` topic in us-west-2, which already lets CloudWatch publish and emails Craig (aws-setup `aws-design.md`, section 7). Every resource carries `project = soccer` and the tags in `tags` (aws-design G10).
+The alarms notify the workloads account's existing `alerts` topic in us-west-2, which already lets CloudWatch publish and emails Craig (aws-setup `aws-design.md`, section 7). Every resource carries `project = soccer` and the tags in `tags` (aws-design G10).
 
 ## The deploy roles
 
@@ -211,7 +212,7 @@ From a computer, as an approved change: `TF_DATA_DIR="$PWD/infra/.terraform.dev"
 
 ## Cost
 
-Lambda stays well inside the free tier at this use. The two alarms are about $0.20 a month per deployment, and the `LeagueUnavailable` custom metric up to $0.30 a month once the account's free custom metrics are used. Logs are a few megabytes a month. IAM roles and policies cost nothing, and the Actions minutes are free for a public repository. About $1 a month at most for both deployments.
+Lambda stays well inside the free tier at this use. The three alarms are about $0.30 a month per deployment, and the `LeagueUnavailable` and `InternalError` custom metrics up to $0.30 a month each once the account's free custom metrics are used. Logs are a few megabytes a month. IAM roles and policies cost nothing, and the Actions minutes are free for a public repository. About $2 a month at most for both deployments.
 
 ## Usage
 
@@ -282,14 +283,22 @@ The [2026-10-19 alarm guard run](https://github.com/CraigDevJohnson/soccer/actio
 
 The smoke test verifies that the site reaches the backend and that the backend refuses unsigned calls. It does not contact the league.
 
-When the shared alarm fires, check `/aws/lambda/soccer-<env>-server` for the alarm's five-minute window. A `league_unavailable` message points to the league. An `ERROR` line identifies a backend failure such as `panic`, `unexpected` or `render calendar`.
+Each alarm names its cause.
 
-With permission to call `logs:TestMetricFilter`, run this sample to check the filter without changing the alarm or sending email. Only the first two log lines should match.
+- **`soccer-<env>-server-league-unavailable`.** The league did not answer usefully. The backend has nothing to fix unless the alarm stays in ALARM after the league's own site works again, which means the league changed an answer the code reads. Each `league_unavailable` line in `/aws/lambda/soccer-<env>-server` carries the reason in `err`.
+- **`soccer-<env>-server-internal-error`.** The code failed. Check the log group for the alarm's five-minute window. The `ERROR` line identifies the failure, such as `panic`, `unexpected` or `render calendar`.
+- **`soccer-<env>-server-failing`.** Lambda reported a crash or a timeout.
+
+The league alarm's metric has data only when someone asks the backend, so the alarm cannot tell a working league from a quiet hour. One failed request holds it in ALARM for two hours, and a calendar app that asks again each hour keeps it there through an outage. It then returns to OK without notice. That OK means only that no request has failed for two hours, so check the league before trusting it. Dev and production ask the same league. Production's alarm reports an outage, and dev's notifies nothing (`league_alarm_notifies` in `infra/environments/dev.tfvars`).
+
+With permission to call `logs:TestMetricFilter`, run these samples to check the filters without changing an alarm or sending email. The first filter should match only the `league_unavailable` line, and the second only the `ERROR` line.
 
 ```sh
-aws logs test-metric-filter --region us-west-2 \
-  --filter-pattern '{ $.msg = "league_unavailable" || $.level = "ERROR" }' \
-  --log-event-messages '{"level":"ERROR","msg":"panic"}' '{"level":"WARN","msg":"league_unavailable"}' '{"level":"INFO","msg":"request","status":200}'
+for pattern in '{ $.msg = "league_unavailable" }' '{ $.level = "ERROR" }'; do
+  aws logs test-metric-filter --region us-west-2 \
+    --filter-pattern "$pattern" \
+    --log-event-messages '{"level":"ERROR","msg":"panic"}' '{"level":"WARN","msg":"league_unavailable"}' '{"level":"INFO","msg":"request","status":200}'
+done
 ```
 
-Testing email delivery is a separate AWS change. With Craig's approval, `aws cloudwatch set-alarm-state --alarm-name soccer-dev-server-league-unavailable --state-value ALARM --state-reason test --region us-west-2` puts the dev alarm into ALARM. CloudWatch reevaluates it on the next check.
+Testing email delivery is a separate AWS change. With Craig's approval, `aws cloudwatch set-alarm-state --alarm-name soccer-dev-server-internal-error --state-value ALARM --state-reason test --region us-west-2` puts the dev alarm into ALARM, and CloudWatch reevaluates it on the next check. Dev's league alarm notifies nothing, so it cannot test delivery.
