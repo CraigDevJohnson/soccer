@@ -4,6 +4,11 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-24
+
+- A league outage and a backend error now have separate alarms. The league alarm counts only `league_unavailable` answers, and the new `soccer-<env>-server-internal-error` alarm counts the backend's `ERROR` lines.
+- One failed league request now holds the league alarm for two hours, so an outage sends one notice where it sent one for every request. The alarm no longer sends an OK, because it cleared whenever requests stopped. Dev's league alarm notifies nothing, since production asks the same league.
+
 ## 2026-12-22
 
 - New daily Boise archive jobs allow 150 attempts. A budget pause shows the age of the verified snapshot when known. Manual jobs and jobs already in progress keep their limits.

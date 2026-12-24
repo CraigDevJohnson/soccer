@@ -15,6 +15,9 @@ link_base_url = "https://dev.craigdevjohnson.com/soccer/link/"
 # The account's alerts topic (aws-design.md section 7); the alarms notify it.
 alert_topic_arn = "arn:aws:sns:us-west-2:793680745829:alerts"
 
+# Dev asks the same league as production, whose alarm reports an outage.
+league_alarm_notifies = false
+
 # Made by infra/bootstrap. The deploy role may only create or change the
 # function's role while it carries this boundary.
 permissions_boundary_arn = "arn:aws:iam::793680745829:policy/soccer-server-boundary-dev"
