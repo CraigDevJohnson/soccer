@@ -20,13 +20,19 @@ resource "aws_cloudwatch_log_metric_filter" "league_check_succeeded" {
 # OK must mean that a check succeeded recently. So the alarm watches
 # successes and not failures, and missing data is breaching: a check that
 # stops running turns the alarm red too.
+#
+# A period is 20 minutes, longer than the 15 between checks. CloudWatch
+# evaluates every minute over a window that slides, so with 15-minute periods
+# one failed check left the next success at the window's edge, and a data
+# point that arrived late sent an ALARM and an OK a minute apart. Over 40
+# minutes, one failed check never alarms and two in a row always do.
 resource "aws_cloudwatch_metric_alarm" "league_unavailable" {
   alarm_name          = "${local.name}-league-unavailable"
-  alarm_description   = "No check of the league's schedule service has succeeded for 30 minutes: the league is down, it answers in a shape the code cannot read, or the check is not running. OK means a check succeeded. See docs/operations/deploy.md."
+  alarm_description   = "No check of the league's schedule service has succeeded for 40 minutes: the league is down, it answers in a shape the code cannot read, or the check is not running. OK means a check succeeded. See docs/operations/deploy.md."
   namespace           = aws_cloudwatch_log_metric_filter.league_check_succeeded.metric_transformation[0].namespace
   metric_name         = aws_cloudwatch_log_metric_filter.league_check_succeeded.metric_transformation[0].name
   statistic           = "Sum"
-  period              = 900
+  period              = 1200
   evaluation_periods  = 2
   datapoints_to_alarm = 2
   threshold           = 1

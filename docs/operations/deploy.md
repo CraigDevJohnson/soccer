@@ -65,7 +65,7 @@ Each variable is set in its environment only, never for the whole repository. Gi
 | IAM role and inline policy | `soccer-<env>-server`, `logs` | Lambda's execution role, inside `soccer-server-boundary-<env>`; it may write its own log group and nothing else |
 | Log group | `/aws/lambda/soccer-<env>-server` | The code's JSON log lines, kept 30 days |
 | Metric filter | `soccer-<env>-server-league-check-succeeded` | The `LeagueCheckSucceeded` metric counts log lines with `msg` set to `league_check` and `result` set to `ok`. |
-| Alarm | `soccer-<env>-server-league-unavailable` | Watches `LeagueCheckSucceeded`. Two 15-minute periods in a row with no success trigger it, and a period with no data counts as one. It notifies ALARM and OK, in production only. |
+| Alarm | `soccer-<env>-server-league-unavailable` | Watches `LeagueCheckSucceeded`. Two 20-minute periods in a row with no success trigger it, and a period with no data counts as one. It notifies ALARM and OK, in production only. |
 | Metric filter | `soccer-<env>-server-league-unavailable` | The `LeagueUnavailable` metric counts log lines with `msg` set to `league_unavailable` (503), the requests that the league failed. No alarm watches it. |
 | Metric filter and alarm | `soccer-<env>-server-internal-error` | The `InternalError` metric counts log lines with `level` set to `ERROR` (500). One match in five minutes triggers the alarm. |
 | Alarm | `soccer-<env>-server-failing` | Lambda errors: a crash or a run that hit the timeout |
@@ -293,7 +293,7 @@ The smoke test verifies that the site reaches the backend and that the backend r
 
 Each alarm names its cause.
 
-- **`soccer-<env>-server-league-unavailable`.** No league check has succeeded for 30 minutes. Read the `league_check` lines in `/aws/lambda/soccer-<env>-server`. There should be one every 15 minutes.
+- **`soccer-<env>-server-league-unavailable`.** No league check has succeeded for 40 minutes. One failed check does not trigger it, and two in a row do. Read the `league_check` lines in `/aws/lambda/soccer-<env>-server`. There should be one every 15 minutes.
   - **The lines say `failed`.** `err` carries the reason. The league is down, or it answers in a shape the code cannot read. Open the league's own site. If it works, the league changed an answer the code reads, and the code needs a fix. If it does not, nothing here needs fixing.
   - **There are no lines.** The check is not running. Look at the rule `soccer-<env>-server-league-check` in EventBridge and at the `failing` alarm.
 - **`soccer-<env>-server-internal-error`.** The code failed. Check the log group for the alarm's five-minute window. The `ERROR` line identifies the failure, such as `panic`, `unexpected` or `render calendar`.
@@ -301,7 +301,7 @@ Each alarm names its cause.
 
 Each deployment checks the league every 15 minutes, so the league alarm does not wait for a person to ask. OK means that a check succeeded, so the league answers again. To check at once, run `go run ./cmd/soccer league-check` in the checkout. It asks the league from your computer, not from AWS. Dev and production check the same league. Production's alarm reports an outage, and dev's notifies nothing (`league_alarm_notifies` in `infra/environments/dev.tfvars`).
 
-The first deploy of this alarm to production sends one ALARM and then an OK, because its metric starts with no data. If the check stops running and no one asks the backend, the alarm can take longer than 30 minutes. With periods missing, CloudWatch looks further back for data before it counts the missing ones.
+The first deploy of this alarm to production sends one ALARM and then an OK, because its metric starts with no data. If the check stops running and no one asks the backend, the alarm can take longer than 40 minutes. With periods missing, CloudWatch looks further back for data before it counts the missing ones.
 
 The `LeagueUnavailable` metric shows how many requests an outage cost. Someone who may read metrics and not log lines can use it.
 

@@ -199,11 +199,11 @@ run "the_league_alarm_is_green_only_after_a_recent_success" {
       aws_cloudwatch_metric_alarm.league_unavailable.statistic == "Sum" &&
       aws_cloudwatch_metric_alarm.league_unavailable.comparison_operator == "LessThanThreshold" &&
       aws_cloudwatch_metric_alarm.league_unavailable.threshold == 1 &&
-      aws_cloudwatch_metric_alarm.league_unavailable.period == 900 &&
+      aws_cloudwatch_metric_alarm.league_unavailable.period == 1200 &&
       aws_cloudwatch_metric_alarm.league_unavailable.evaluation_periods == 2 &&
       aws_cloudwatch_metric_alarm.league_unavailable.datapoints_to_alarm == 2
     )
-    error_message = "The league alarm goes red after two 15-minute periods in a row with no successful check, and one success turns it green."
+    error_message = "The league alarm goes red after two 20-minute periods in a row with no successful check, and one success turns it green. A period must be longer than the 15 minutes between checks, or one failed check can alarm."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.league_unavailable.treat_missing_data == "breaching"
