@@ -94,14 +94,14 @@ run "the_backend_stays_private_whatever_a_commit_says" {
       anytrue([for statement in jsondecode(aws_iam_role_policy.deployer["prod"].policy).Statement :
       statement.Sid == "InvokeGrantsToTheSiteOnly" && statement.Condition.StringEquals["lambda:Principal"] == "arn:aws:iam::793680745829:role/site-prod-server"])
     )
-    error_message = "A call to the function may only be granted to the site's role in the same environment."
+    error_message = "The site's statement grants a call to the site's role in the same environment alone."
   }
   assert {
     condition = alltrue([for env, policy in aws_iam_role_policy.deployer : alltrue([
       for statement in jsondecode(policy.policy).Statement :
-      statement.Effect == "Deny" || length(setintersection(toset(statement.Action), toset(["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig", "iam:CreateRole", "iam:PutRolePolicy", "iam:PutRolePermissionsBoundary", "iam:AttachRolePolicy", "cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm", "cloudwatch:PutLogAlarm"]))) == 0 || contains(["FunctionUrlIamOnly", "InvokeGrantsToTheSiteOnly", "RoleInsideBoundary", "AlarmsNotifyOnlyAlerts"], statement.Sid)
+      statement.Effect == "Deny" || length(setintersection(toset(statement.Action), toset(["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig", "iam:CreateRole", "iam:PutRolePolicy", "iam:PutRolePermissionsBoundary", "iam:AttachRolePolicy", "cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm", "cloudwatch:PutLogAlarm", "events:PutTargets"]))) == 0 || contains(["FunctionUrlIamOnly", "InvokeGrantsToTheSiteOnly", "InvokeGrantsToEventBridge", "RoleInsideBoundary", "AlarmsNotifyOnlyAlerts", "SchedulesRunOnlyTheFunction"], statement.Sid)
     ])])
-    error_message = "Granting calls, opening the Function URL, giving a role power and choosing what an alarm does happen only in the four conditioned statements."
+    error_message = "Granting calls, opening the Function URL, giving a role power and choosing what an alarm or a schedule does happen only in the six conditioned statements."
   }
   assert {
     condition = alltrue([for env, policy in aws_iam_role_policy.deployer : anytrue([
@@ -109,6 +109,48 @@ run "the_backend_stays_private_whatever_a_commit_says" {
       statement.Sid == "AlarmsNotifyOnlyAlerts" && statement.Action == ["cloudwatch:PutMetricAlarm"] && keys(statement.Condition) == ["ForAllValues:StringEquals"] && statement.Condition["ForAllValues:StringEquals"]["cloudwatch:AlarmActions"] == ["arn:aws:sns:us-west-2:793680745829:alerts"]
     ])])
     error_message = "An alarm may only notify the alerts topic, so a commit cannot make one stop, reboot or terminate another app's instance."
+  }
+}
+
+run "a_schedule_runs_only_the_deployments_own_function" {
+  command = plan
+
+  assert {
+    condition = alltrue([for env, policy in aws_iam_role_policy.deployer : anytrue([
+      for statement in jsondecode(policy.policy).Statement :
+      statement.Sid == "SchedulesRunOnlyTheFunction" && statement.Action == ["events:PutTargets"] &&
+      statement.Resource == ["arn:aws:events:us-west-2:793680745829:rule/soccer-${env}-*"] &&
+      try(statement.Condition["ForAllValues:ArnEquals"]["events:TargetArn"], null) == ["arn:aws:lambda:us-west-2:793680745829:function:soccer-${env}-server"]
+    ])])
+    error_message = "Every target put on a schedule rule must be the deployment's own function, so a commit cannot schedule another app's function, queue or topic."
+  }
+  assert {
+    condition = alltrue([for env, policy in aws_iam_role_policy.deployer : anytrue([
+      for statement in jsondecode(policy.policy).Statement :
+      statement.Sid == "SchedulesRunOnlyTheFunction" && try(statement.Condition.Null["events:TargetArn"], null) == "false"
+    ])])
+    error_message = "ForAllValues passes a request that carries no target ARN, so the Null condition must refuse one."
+  }
+  assert {
+    condition = alltrue([for env, policy in aws_iam_role_policy.deployer : alltrue([
+      for statement in jsondecode(policy.policy).Statement :
+      alltrue([for action in statement.Action : !startswith(action, "events:")]) || statement.Resource == ["arn:aws:events:us-west-2:793680745829:rule/soccer-${env}-*"]
+    ])])
+    error_message = "The deploy role reaches EventBridge only at its own deployment's rules, soccer-<env>-*."
+  }
+  assert {
+    condition = alltrue([for env, policy in aws_iam_role_policy.deployer : length(setsubtract(
+      toset(["events:PutRule", "events:DeleteRule", "events:DescribeRule", "events:TagResource", "events:UntagResource", "events:ListTagsForResource", "events:PutTargets", "events:RemoveTargets", "events:ListTargetsByRule"]),
+      toset(flatten([for statement in jsondecode(policy.policy).Statement : statement.Action if statement.Effect == "Allow"]))
+    )) == 0])
+    error_message = "The deploy role keeps every call provider 6.75.0 makes to create, read, change, tag and delete a rule and its targets."
+  }
+  assert {
+    condition = alltrue([for env, policy in aws_iam_role_policy.deployer : toset(flatten([
+      for statement in jsondecode(policy.policy).Statement :
+      try(statement.Condition.StringEquals["lambda:Principal"], "anyone") if contains(statement.Action, "lambda:AddPermission")
+    ])) == toset(["arn:aws:iam::793680745829:role/site-${env}-server", "events.amazonaws.com"])])
+    error_message = "A call to the function may be granted to the site's role and to EventBridge, and to nobody else."
   }
 }
 

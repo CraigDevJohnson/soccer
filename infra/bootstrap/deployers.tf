@@ -26,6 +26,8 @@ locals {
       ]
       roles         = "arn:aws:iam::${var.account_id}:role/soccer-${env}-*"
       server_role   = "arn:aws:iam::${var.account_id}:role/soccer-${env}-server"
+      server        = "arn:aws:lambda:${var.region}:${var.account_id}:function:soccer-${env}-server"
+      rules         = "arn:aws:events:${var.region}:${var.account_id}:rule/soccer-${env}-*"
       log_groups    = "arn:aws:logs:${var.region}:${var.account_id}:log-group:/aws/lambda/soccer-${env}-*"
       alarms        = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:soccer-${env}-*"
       site_role_arn = "arn:aws:iam::${var.account_id}:role/${settings.site_role}"
@@ -93,16 +95,18 @@ resource "aws_iam_role" "deployer" {
 }
 
 # Everything an apply of infra/ needs, and no more: its state, the function,
-# Function URL, permissions, log group, metric filter and alarms named
-# soccer-<env>-*, and the function's role, soccer-<env>-server. Reads are
-# listed per service and pinned to the same names wherever the action allows
-# it, so this role cannot read another app's state, function settings or
-# secrets. Four conditions keep the backend private and the role inside its
-# own deployment whatever a commit says: the Function URL can only be
-# AWS_IAM, a call may only be granted to the site's role, an alarm may only
-# notify the alerts topic (never stop or terminate an instance, which an
-# alarm on another app's metric could), and the function's role may only be
-# given a policy or a boundary inside the boundary above, which stays on.
+# Function URL, permissions, log group, metric filters, alarms and schedule
+# rules named soccer-<env>-*, and the function's role, soccer-<env>-server.
+# Reads are listed per service and pinned to the same names wherever the
+# action allows it, so this role cannot read another app's state, function
+# settings or secrets. Five conditions keep the backend private and the role
+# inside its own deployment whatever a commit says: the Function URL can only
+# be AWS_IAM, a call may only be granted to the site's role or to
+# EventBridge, a schedule rule may only run the deployment's function, an
+# alarm may only notify the alerts topic (never stop or terminate an
+# instance, which an alarm on another app's metric could), and the function's
+# role may only be given a policy or a boundary inside the boundary above,
+# which stays on.
 #
 # IAM has no condition on what a trust policy says, so this role never sets
 # one: it cannot make the function's role (CreateRole), change its trust
@@ -180,6 +184,56 @@ resource "aws_iam_role_policy" "deployer" {
         Resource = each.value.functions
         Condition = {
           StringEquals = { "lambda:Principal" = each.value.site_role_arn }
+        }
+      },
+      # A schedule rule needs this grant to start the function. IAM has no
+      # condition on the rule a grant names, so the source_arn in infra/ is
+      # what keeps other rules out. Without it, a rule in any account could
+      # start the function, which answers EventBridge nothing and can write
+      # only its own logs.
+      {
+        Sid      = "InvokeGrantsToEventBridge"
+        Effect   = "Allow"
+        Action   = ["lambda:AddPermission"]
+        Resource = each.value.functions
+        Condition = {
+          StringEquals = { "lambda:Principal" = "events.amazonaws.com" }
+        }
+      },
+
+      # EventBridge: the schedule rules named soccer-<env>-*, their tags and
+      # targets, and reading them back. These are the calls the provider makes
+      # for a rule and its targets, and PutTargets is apart, below.
+      {
+        Sid    = "ScheduleRules"
+        Effect = "Allow"
+        Action = [
+          "events:PutRule",
+          "events:DeleteRule",
+          "events:DescribeRule",
+          "events:TagResource",
+          "events:UntagResource",
+          "events:ListTagsForResource",
+          "events:ListTargetsByRule",
+          "events:RemoveTargets",
+        ]
+        Resource = [each.value.rules]
+      },
+      # Every target must be the deployment's function, so a rule can never have
+      # another app's function, queue or topic as its target. One request can
+      # name several targets: ForAllValues checks each, where ForAnyValue would
+      # let one good target carry the rest. ForAllValues also passes a request
+      # with no target ARN, which the Null condition refuses. IAM has no
+      # condition on a target's dead-letter queue or on what starts a rule, so
+      # review both in infra/.
+      {
+        Sid      = "SchedulesRunOnlyTheFunction"
+        Effect   = "Allow"
+        Action   = ["events:PutTargets"]
+        Resource = [each.value.rules]
+        Condition = {
+          "ForAllValues:ArnEquals" = { "events:TargetArn" = [each.value.server] }
+          Null                     = { "events:TargetArn" = "false" }
         }
       },
 
