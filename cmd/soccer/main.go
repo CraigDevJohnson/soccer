@@ -1,14 +1,21 @@
 // The Let's Plan Soccer backend. On Lambda it serves through the Function
 // URL adapter (payload format 2.0, the same shape API Gateway's HTTP API
-// sends); anywhere else it listens on a local port.
+// sends) and runs a league check when the schedule's event arrives. Anywhere
+// else it listens on a local port, or runs one check as `soccer league-check`.
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
@@ -16,6 +23,10 @@ import (
 	"github.com/CraigDevJohnson/soccer/internal/league"
 	"github.com/CraigDevJohnson/soccer/internal/next"
 )
+
+// leagueCheck names the check in the schedule's event (infra/schedule.tf) and
+// on the command line.
+const leagueCheck = "league-check"
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -36,10 +47,14 @@ func main() {
 		Log:         log,
 	}
 	handler := h.Router()
+	check := func(ctx context.Context) bool { return league.RunCheck(ctx, client, log) }
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
-		lambda.Start(httpadapter.NewV2(handler).ProxyWithContext)
+		lambda.Start(lambdaHandler(handler, check))
 		return
+	}
+	if len(os.Args) > 1 {
+		os.Exit(command(os.Args[1:], check))
 	}
 	addr := os.Getenv("SOCCER_ADDR")
 	if addr == "" {
@@ -51,4 +66,37 @@ func main() {
 		log.Error("serve", "err", err)
 		os.Exit(1)
 	}
+}
+
+// lambdaHandler tells a Function URL request from the schedule's event. A
+// failed check is a result the log line carries, so Lambda gets no error for
+// it: an error would count as a crash and make Lambda run the event again.
+func lambdaHandler(router http.Handler, check func(context.Context) bool) func(context.Context, json.RawMessage) (any, error) {
+	proxy := httpadapter.NewV2(router)
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var request events.APIGatewayV2HTTPRequest
+		if json.Unmarshal(raw, &request) == nil && request.RequestContext.HTTP.Method != "" {
+			return proxy.ProxyWithContext(ctx, request)
+		}
+		var scheduled struct {
+			Task string `json:"task"`
+		}
+		if json.Unmarshal(raw, &scheduled) == nil && scheduled.Task == leagueCheck {
+			check(ctx)
+			return nil, nil
+		}
+		return nil, errors.New("unrecognized event")
+	}
+}
+
+// command runs what the command line asks for and returns the exit code.
+func command(args []string, check func(context.Context) bool) int {
+	if !slices.Equal(args, []string{leagueCheck}) {
+		fmt.Fprintln(os.Stderr, "usage: soccer [league-check]")
+		return 2
+	}
+	if !check(context.Background()) {
+		return 1
+	}
+	return 0
 }

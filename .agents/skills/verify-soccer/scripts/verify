@@ -29,8 +29,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode
 
@@ -67,6 +69,8 @@ LEAGUE_ROUTES = (
     re.compile(r"^/division_seasons/[0-9]{1,12}$"),
 )
 PRINT_LIMIT = 1500
+# The kinds of step that hold an answer of the backend, for expect to read.
+ANSWERS = ("request", "check", "invoke")
 
 
 class LaunchError(Exception):
@@ -507,14 +511,8 @@ def start_backend(run, state, prefer_port=None):
     tried = []
     for attempt in range(5):
         port = prefer_port if attempt == 0 and prefer_port else free_port()
-        env = clean_env(
-            {
-                "SOCCER_ADDR": "127.0.0.1:%d" % port,
-                "LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"],
-            }
-        )
-        if state.get("link_base_url"):
-            env["LINK_BASE_URL"] = state["link_base_url"]
+        env = backend_env(state)
+        env["SOCCER_ADDR"] = "127.0.0.1:%d" % port
         with open(run.evidence / "backend.log", "ab") as log:
             proc = subprocess.Popen(
                 [binary],
@@ -832,14 +830,14 @@ def latest_step(run, name):
     for entry in reversed(step_index(run)):
         if entry["kind"] == "league" and entry["name"] == "league-reset":
             break
-        if entry["name"] == name and entry["kind"] == "request":
+        if entry["name"] == name and entry["kind"] in ANSWERS:
             return load_step(run, entry)
     return None, None
 
 
 def no_answer(run, name):
     """Why latest_step found nothing."""
-    older = [e for e in step_index(run) if e["name"] == name and e["kind"] == "request"]
+    older = [e for e in step_index(run) if e["name"] == name and e["kind"] in ANSWERS]
     if older:
         return "the answer recorded as %r (step %02d of run %s) is from before the newest `league reset`" % (
             name,
@@ -859,6 +857,8 @@ def render_step(record, body):
         lines += [record["summary"], ""]
         if record.get("detail"):
             lines += [json.dumps(record["detail"], indent=2), ""]
+        if record["kind"] in ANSWERS:
+            lines += effect_lines(record)
         return "\n".join(lines)
     lines.append("> %s %s HTTP/1.1" % (record["method"], record["target"]))
     lines += ["> %s: %s" % tuple(pair) for pair in record["request_headers"]]
@@ -883,12 +883,17 @@ def render_step(record, body):
             + ["  " + row for row in event_table(events_of(body_text(body or b"")))]
             + [""]
         )
-    lines.append("backend log, the lines this step added:")
+    lines += effect_lines(record)
+    return "\n".join(lines)
+
+
+def effect_lines(record):
+    """What a step added to the backend's log and to the league's, for its text file."""
+    lines = ["backend log, the lines this step added:"]
     lines += ["  " + line for line in record["backend_log"]] or ["  (none)"]
     lines += ["", "league stand-in, the requests this step caused:"]
     lines += ["  " + line for line in record["league_requests"]] or ["  (none)"]
-    lines.append("")
-    return "\n".join(lines)
+    return lines + [""]
 
 
 def dig(value, path):
@@ -1215,6 +1220,12 @@ def cmd_request(args):
         print(text.rstrip("\n"))
         if tables:
             print("\n".join(tables))
+    show_effects(run, record, base)
+    return 0
+
+
+def show_effects(run, record, base):
+    """Print what a recorded step logged and asked the league, and where its record is."""
     names = token_names(run)
 
     def shown_value(value):
@@ -1226,7 +1237,7 @@ def cmd_request(args):
 
     for line in json_lines("\n".join(record["backend_log"])):
         if line:
-            keys = ("method", "route", "status", "team", "division", "err")
+            keys = ("method", "route", "status", "team", "division", "result", "err")
             extra = " ".join("%s=%s" % (key, shown_value(line[key])) for key in keys if key in line)
             print("backend log: %s %s" % (shown_value(line.get("msg")), extra))
     asked = [line for line in json_lines("\n".join(record["league_requests"])) if line]
@@ -1238,8 +1249,204 @@ def cmd_request(args):
         print("league asked: " + "; ".join(shown))
     else:
         print("league asked: nothing")
-    print("recorded: %s" % rel(root, run.evidence / "steps" / (base + ".txt")))
+    print("recorded: %s" % rel(run.root, run.evidence / "steps" / (base + ".txt")))
+
+
+def cmd_check(args):
+    """Run `soccer league-check` once, in a process of its own."""
+    run, state = driven_run(args)
+    backend_log, league_log = run.evidence / "backend.log", run.evidence / "league.log"
+    before_backend, before_league = size_of(backend_log), size_of(league_log)
+    with open(backend_log, "ab") as log:
+        try:
+            done = subprocess.run(
+                [state["build"]["binary"], "league-check"],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                cwd=str(run.scratch),
+                env=backend_env(state),
+                timeout=15,
+            )
+        except subprocess.TimeoutExpired:
+            die("soccer league-check did not end within 15 seconds", code=1)
+    answer = {"exit_code": done.returncode}
+    record = {
+        "name": args.name,
+        "kind": "check",
+        "time": stamp(),
+        "summary": "soccer league-check -> exit %d" % done.returncode,
+        "detail": answer,
+        "backend_log": read_from(backend_log, before_backend).splitlines(),
+        "league_requests": read_from(league_log, before_league).splitlines(),
+    }
+    base = write_step(run, record, json.dumps(answer).encode("utf-8"))
+    print("step %02d %s: %s" % (record["n"], args.name, record["summary"]))
+    show_effects(run, record, base)
     return 0
+
+
+class LambdaRuntime(ThreadingHTTPServer):
+    """The Lambda Runtime API, as far as one function process needs it.
+
+    It hands out the events one at a time. An event is over when the function
+    asks for the next one, so what the logs gained until then is that event's.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, events, logs):
+        super().__init__(("127.0.0.1", 0), LambdaRuntimeHandler)
+        self.events, self.logs = events, logs
+        self.answers = []
+        self.offsets = {}
+        self.finished = threading.Event()
+        self.closing = threading.Event()
+
+    def close_event(self):
+        if self.answers:
+            for name, path in self.logs.items():
+                lines = json_lines(read_from(path, self.offsets[name]))
+                self.answers[-1][name] = [line for line in lines if line]
+        self.offsets = {name: size_of(path) for name, path in self.logs.items()}
+
+
+class LambdaRuntimeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    prefix = "/2018-06-01/runtime/invocation/"
+
+    def log_message(self, format, *args):
+        return
+
+    def reply(self, status, body=b"", headers=()):
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        runtime = self.server
+        if self.path != self.prefix + "next":
+            return self.reply(404)
+        runtime.close_event()
+        if len(runtime.answers) == len(runtime.events):
+            runtime.finished.set()
+            runtime.closing.wait()
+            self.close_connection = True
+            return None
+        event = runtime.events[len(runtime.answers)]
+        runtime.answers.append({"event": event})
+        self.reply(
+            200,
+            json.dumps(event).encode("utf-8"),
+            (
+                ("Lambda-Runtime-Aws-Request-Id", "event-%d" % len(runtime.answers)),
+                # The function's own timeout, 10 seconds (infra/lambda.tf).
+                ("Lambda-Runtime-Deadline-Ms", str(int((time.time() + 10) * 1000))),
+                ("Lambda-Runtime-Invoked-Function-Arn", "arn:aws:lambda:us-west-2:111122223333:function:local"),
+            ),
+        )
+        return None
+
+    def do_POST(self):
+        answers = self.server.answers
+        body = self.read_body()
+        name = self.path.rpartition("/")[2]
+        if name not in ("response", "error") or self.path != "%sevent-%d/%s" % (self.prefix, len(answers), name):
+            return self.reply(404)
+        answers[-1][name] = json.loads(body) if body else None
+        return self.reply(202)
+
+    def read_body(self):
+        """The Go runtime sends its answers chunked, with trailers."""
+        if "chunked" not in (self.headers.get("Transfer-Encoding") or ""):
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = b""
+        while size := int(self.rfile.readline().split(b";")[0], 16):
+            body += self.rfile.read(size)
+            self.rfile.readline()
+        while self.rfile.readline().strip():
+            pass
+        return body
+
+
+def cmd_invoke(args):
+    """Run the binary as Lambda does, and give one process the events in order."""
+    run, state = driven_run(args)
+    events = []
+    for text in args.events:
+        try:
+            events.append(json.loads(text))
+        except ValueError as err:
+            die("an event is JSON (%s): %s" % (err, text[:120]))
+    # A file of its own: when the function refuses an event, the Go runtime
+    # library writes a line that is not JSON.
+    lambda_log, league_log = run.evidence / "lambda.log", run.evidence / "league.log"
+    before_lambda, before_league = size_of(lambda_log), size_of(league_log)
+    runtime = LambdaRuntime(events, {"logged": lambda_log, "league_requests": league_log})
+    threading.Thread(target=runtime.serve_forever, daemon=True).start()
+    env = backend_env(state)
+    env["AWS_LAMBDA_RUNTIME_API"] = "127.0.0.1:%d" % runtime.server_address[1]
+    with open(lambda_log, "ab") as log:
+        proc = subprocess.Popen(
+            [state["build"]["binary"]],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            cwd=str(run.scratch),
+            env=env,
+        )
+    try:
+        wait_for(lambda: runtime.finished.is_set() or proc.poll() is not None, 5 + 10 * len(events))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+        runtime.closing.set()
+        runtime.shutdown()
+        runtime.server_close()
+    if not runtime.finished.is_set():
+        die(
+            "the function did not finish its %d events; lambda.log ends:\n%s" % (len(events), tail(lambda_log)),
+            code=1,
+        )
+    answer = {"answers": runtime.answers}
+    refused = sum(1 for one in runtime.answers if "error" in one)
+    record = {
+        "name": args.name,
+        "kind": "invoke",
+        "time": stamp(),
+        "summary": "Lambda, %d events to one process -> %d answered, %d refused"
+        % (len(events), len(events) - refused, refused),
+        "detail": answer,
+        "backend_log": read_from(lambda_log, before_lambda).splitlines(),
+        "league_requests": read_from(league_log, before_league).splitlines(),
+    }
+    base = write_step(run, record, json.dumps(answer).encode("utf-8"))
+    print("step %02d %s: %s" % (record["n"], args.name, record["summary"]))
+    for number, one in enumerate(runtime.answers):
+        name = "error" if "error" in one else "response"
+        print("answers.%d.%s: %s" % (number, name, json.dumps(one.get(name))[:300]))
+    show_effects(run, record, base)
+    return 0
+
+
+def driven_run(args):
+    """The live run a check or an invoke belongs to, and its state."""
+    if not STEP_NAME.match(args.name):
+        die("--as takes lowercase letters, digits and dashes, at most 40 of them")
+    run = pick_run(find_root(), args)
+    return run, run.load()
+
+
+def backend_env(state):
+    """What every process of this run's binary starts with, however it is started."""
+    env = clean_env({"LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"]})
+    if state.get("link_base_url"):
+        env["LINK_BASE_URL"] = state["link_base_url"]
+    return env
 
 
 def choice_of(body):
@@ -1312,7 +1519,9 @@ def cmd_expect(args):
         check(False, "an answer recorded as %r (%s)" % (args.name, why))
         return finish_checks(run, "expect %s" % args.name, results)
 
-    headers = [tuple(pair) for pair in record["headers"]]
+    if record["kind"] != "request" and (args.status is not None or args.header or args.restarted_since):
+        die("the answer recorded as %r is not an HTTP answer: use --json, --logged and --asked" % args.name)
+    headers = [tuple(pair) for pair in record.get("headers", [])]
     whole = body_text(body)
     parsed, parse_error = None, None
     try:
@@ -2089,12 +2298,12 @@ def summarize(run):
     else:
         failed = re.search(r"^FAIL ", text, re.MULTILINE) is not None
         ran = re.match(r"\S+ after step (\d+)", text)
-        sent = [s["n"] for s in steps if s["kind"] == "request"]
+        sent = [s["n"] for s in steps if s["kind"] in ANSWERS]
         late = [n for n in sent if not ran or n > int(ran.group(1))]
         state = "a check failed" if failed else "all pass"
         if late:
-            state += ", but %d requests were sent after it" % len(late)
-            wrong.append("requests were sent after the promises check, from step %02d on" % late[0])
+            state += ", but %d steps drove the backend after it" % len(late)
+            wrong.append("the backend was driven after the promises check, from step %02d on" % late[0])
         lines.append("promises: " + state)
         if failed:
             wrong.append("a check of the promises failed")
@@ -2272,6 +2481,17 @@ def main(argv=None):
         help="print the whole answer, indented; default: one line, cut at %d characters" % PRINT_LIMIT,
     )
     sub.set_defaults(run_command=cmd_request)
+
+    sub = add("check", "run `soccer league-check` once against the stand-in, and record its exit code")
+    sub.add_argument("--as", dest="name", default="check", metavar="NAME", help="name this answer for expect")
+    sub.set_defaults(run_command=cmd_check)
+
+    sub = add("invoke", "run the binary as Lambda does, give one process the events in order, and record each answer")
+    sub.add_argument(
+        "events", nargs="+", metavar="EVENT", help='an event as JSON, such as \'{"task":"league-check"}\''
+    )
+    sub.add_argument("--as", dest="name", default="invoke", metavar="NAME", help="name this answer for expect")
+    sub.set_defaults(run_command=cmd_invoke)
 
     sub = add("expect", "check a recorded answer; exits 1 when a check fails")
     sub.add_argument("name", help="the name the answer was recorded as")

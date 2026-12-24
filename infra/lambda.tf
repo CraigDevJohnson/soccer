@@ -84,9 +84,10 @@ resource "aws_lambda_function_url" "server" {
   authorization_type = "AWS_IAM"
 }
 
-# The site's role is the only principal this function grants a call to;
-# the second statement is the lambda:InvokeFunction grant AWS also requires
-# for a Function URL, limited to calls that come through the URL. AWS lets
+# The site's role is the only principal granted a call to the URL. The one
+# other grant is EventBridge's, in schedule.tf. The second statement here is
+# the lambda:InvokeFunction grant AWS also requires for a Function URL,
+# limited to calls that come through the URL. AWS lets
 # a principal in the same account call the URL on its own identity policy
 # too, so the account's workload roles carrying no lambda:InvokeFunctionUrl
 # (aws-design.md G7) is what keeps the site the only caller; the admin

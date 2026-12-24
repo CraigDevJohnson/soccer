@@ -60,15 +60,19 @@ Each variable is set in its environment only, never for the whole repository. Gi
 | Lambda function | `soccer-<env>-server` | The Go server from `task lambda`, `provided.al2023` on arm64, 256 MB, 10-second timeout, with `LINK_BASE_URL` and the optional `LEAGUE_*` settings from the README |
 | Function URL | on the function | `AWS_IAM` auth; the site's `SOCCER_BACKEND_URL` |
 | Two function permissions | `AllowSiteThroughFunctionUrl`, `AllowSiteInvokeThroughFunctionUrl` | `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` for the site's role alone, the second only through the URL |
+| Function permission | `AllowLeagueCheckSchedule` | `lambda:InvokeFunction` for EventBridge (`events.amazonaws.com`), from the schedule rule below alone |
+| Schedule rule and its target | `soccer-<env>-server-league-check` | Starts the function every 15 minutes with `{"task":"league-check"}`, which runs one [league check](../../README.md#the-league-check) |
 | IAM role and inline policy | `soccer-<env>-server`, `logs` | Lambda's execution role, inside `soccer-server-boundary-<env>`; it may write its own log group and nothing else |
 | Log group | `/aws/lambda/soccer-<env>-server` | The code's JSON log lines, kept 30 days |
-| Metric filter and alarm | `soccer-<env>-server-league-unavailable` | The `LeagueUnavailable` metric counts log lines with `msg` set to `league_unavailable` (503). One match holds the alarm for two hours. It notifies in production only and sends no OK. |
+| Metric filter | `soccer-<env>-server-league-check-succeeded` | The `LeagueCheckSucceeded` metric counts log lines with `msg` set to `league_check` and `result` set to `ok`. |
+| Alarm | `soccer-<env>-server-league-unavailable` | Watches `LeagueCheckSucceeded`. Two 20-minute periods in a row with no success trigger it, and a period with no data counts as one. It notifies ALARM and OK, in production only. |
+| Metric filter | `soccer-<env>-server-league-unavailable` | The `LeagueUnavailable` metric counts log lines with `msg` set to `league_unavailable` (503), the requests that the league failed. No alarm watches it. |
 | Metric filter and alarm | `soccer-<env>-server-internal-error` | The `InternalError` metric counts log lines with `level` set to `ERROR` (500). One match in five minutes triggers the alarm. |
 | Alarm | `soccer-<env>-server-failing` | Lambda errors: a crash or a run that hit the timeout |
 
 The inputs are committed, one file each per deployment: `infra/environments/<env>.tfvars` (the account, the site's role, where the site serves Session links, the alerts topic, the boundary and the site's cost tag) and `infra/environments/<env>.tfbackend` (the state, in the site's state bucket under `soccer/<env>/terraform.tfstate`, with the bucket's native lock file). None of it is secret, and keeping it in Git means a deploy can never undo a value only one computer knew. A change to where the site serves Session links is a change to `link_base_url` in that environment's file and a merge: the function's environment changes, nothing else.
 
-The site's role is the only principal the function grants a call to. AWS also lets a principal in the same account call the URL when its own identity policy allows `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`; the account's workload roles and the deploy roles carry neither (aws-design G7), and the administrator profile does. Unsigned requests get a 403.
+The function grants a call to two principals: the site's role, and EventBridge for the league check's rule alone. AWS also lets a principal in the same account call the URL when its own identity policy allows `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`; the account's workload roles and the deploy roles carry neither (aws-design G7), and the administrator profile does. Unsigned requests get a 403.
 
 The alarms notify the workloads account's existing `alerts` topic in us-west-2, which already lets CloudWatch publish and emails Craig (aws-setup `aws-design.md`, section 7). Every resource carries `project = soccer` and the tags in `tags` (aws-design G10).
 
@@ -214,7 +218,7 @@ From a computer, as an approved change: `TF_DATA_DIR="$PWD/infra/.terraform.dev"
 
 ## Cost
 
-Lambda stays well inside the free tier at this use. The three alarms are about $0.30 a month per deployment, and the `LeagueUnavailable` and `InternalError` custom metrics up to $0.30 a month each once the account's free custom metrics are used. Logs are a few megabytes a month. IAM roles and policies cost nothing, and the Actions minutes are free for a public repository. About $2 a month at most for both deployments.
+Lambda stays well inside the free tier at this use. The league check adds about 2,900 short runs a month per deployment, and EventBridge lists no charge for a schedule rule. The three alarms are about $0.30 a month per deployment, and the `LeagueCheckSucceeded`, `LeagueUnavailable` and `InternalError` custom metrics up to $0.30 a month each once the account's free custom metrics are used. Logs are a few megabytes a month. IAM roles and policies cost nothing, and the Actions minutes are free for a public repository. About $2.40 a month at most for both deployments.
 
 ## Usage
 
@@ -279,27 +283,35 @@ These counts alone cannot justify caching. The log records only the route patter
 
 ## Evidence limits
 
-`task ci` runs the Go and collector tests and checks all three OpenTofu roots offline. The mocked tests cover resource names, the signed Function URL, role permissions and trust, environment settings, alarms and inputs. After [changing the deploy roles](#changing-the-deploy-roles), the next `Deploy` plan in each environment tests the AWS reads. Each write is tested when an apply first makes that call. A missing permission fails the plan or apply with `AccessDenied`, naming the action. A failed plan changes nothing. A failed apply keeps any changes already made, and the next run after the fix finishes the rest.
+`task ci` runs the Go and collector tests and checks all three OpenTofu roots offline. The mocked tests cover resource names, the signed Function URL, role permissions and trust, environment settings, the league check's schedule, alarms and inputs. After [changing the deploy roles](#changing-the-deploy-roles), the next `Deploy` plan in each environment tests the AWS reads. Each write is tested when an apply first makes that call. A missing permission fails the plan or apply with `AccessDenied`, naming the action. A failed plan changes nothing. A failed apply keeps any changes already made, and the next run after the fix finishes the rest.
 
 The [2026-10-19 alarm guard run](https://github.com/CraigDevJohnson/soccer/actions/runs/39203644379) passed. The dev deploy role rejected the decoy topic in OK and insufficient-data actions, including an OK action with no alarm action. See [Checking the alarm guard](#checking-the-alarm-guard) for the controls.
 
 The smoke test verifies that the site reaches the backend and that the backend refuses unsigned calls. It does not contact the league.
 
+## When an alarm fires
+
 Each alarm names its cause.
 
-- **`soccer-<env>-server-league-unavailable`.** The league did not answer usefully. The backend has nothing to fix unless the alarm stays in ALARM after the league's own site works again, which means the league changed an answer the code reads. Each `league_unavailable` line in `/aws/lambda/soccer-<env>-server` carries the reason in `err`.
+- **`soccer-<env>-server-league-unavailable`.** No league check has succeeded for 40 minutes. One failed check does not trigger it, and two in a row do. Read the `league_check` lines in `/aws/lambda/soccer-<env>-server`. There should be one every 15 minutes.
+  - **The lines say `failed`.** `err` carries the reason. The league is down, or it answers in a shape the code cannot read. Open the league's own site. If it works, the league changed an answer the code reads, and the code needs a fix. If it does not, nothing here needs fixing.
+  - **There are no lines.** The check is not running. Look at the rule `soccer-<env>-server-league-check` in EventBridge and at the `failing` alarm.
 - **`soccer-<env>-server-internal-error`.** The code failed. Check the log group for the alarm's five-minute window. The `ERROR` line identifies the failure, such as `panic`, `unexpected` or `render calendar`.
 - **`soccer-<env>-server-failing`.** Lambda reported a crash or a timeout.
 
-The league alarm's metric has data only when someone asks the backend, so the alarm cannot tell a working league from a quiet hour. One failed request holds it in ALARM for two hours, and a calendar app that asks again each hour keeps it there through an outage. It then returns to OK without notice. That OK means only that no request has failed for two hours, so check the league before trusting it. Dev and production ask the same league. Production's alarm reports an outage, and dev's notifies nothing (`league_alarm_notifies` in `infra/environments/dev.tfvars`).
+Each deployment checks the league every 15 minutes, so the league alarm does not wait for a person to ask. OK means that a check succeeded, so the league answers again. To check at once, run `go run ./cmd/soccer league-check` in the checkout. It asks the league from your computer, not from AWS. Dev and production check the same league. Production's alarm reports an outage, and dev's notifies nothing (`league_alarm_notifies` in `infra/environments/dev.tfvars`).
 
-With permission to call `logs:TestMetricFilter`, run these samples to check the filters without changing an alarm or sending email. The first filter should match only the `league_unavailable` line, and the second only the `ERROR` line.
+The first deploy of this alarm to production sends one ALARM and then an OK, because its metric starts with no data. If the check stops running and no one asks the backend, the alarm can take longer than 40 minutes. With periods missing, CloudWatch looks further back for data before it counts the missing ones.
+
+The `LeagueUnavailable` metric shows how many requests an outage cost. Someone who may read metrics and not log lines can use it.
+
+With permission to call `logs:TestMetricFilter`, run these samples to check the filters without changing an alarm or sending email. The first filter should match only the `league_check` line whose `result` is `ok`, the second only the `league_unavailable` line, and the third only the `ERROR` line.
 
 ```sh
-for pattern in '{ $.msg = "league_unavailable" }' '{ $.level = "ERROR" }'; do
+for pattern in '{ $.msg = "league_check" && $.result = "ok" }' '{ $.msg = "league_unavailable" }' '{ $.level = "ERROR" }'; do
   aws logs test-metric-filter --region us-west-2 \
     --filter-pattern "$pattern" \
-    --log-event-messages '{"level":"ERROR","msg":"panic"}' '{"level":"WARN","msg":"league_unavailable"}' '{"level":"INFO","msg":"request","status":200}'
+    --log-event-messages '{"level":"ERROR","msg":"panic"}' '{"level":"WARN","msg":"league_unavailable"}' '{"level":"INFO","msg":"league_check","result":"ok"}' '{"level":"WARN","msg":"league_check","result":"failed"}' '{"level":"INFO","msg":"request","status":200}'
 done
 ```
 

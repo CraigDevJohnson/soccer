@@ -7,7 +7,7 @@
 
 The Let's Plan Soccer backend: it puts a Let's Play Soccer Team's games into a calendar. It is unofficial and not affiliated with Let's Play Soccer.
 
-This is one Tool behind [The Lobby](https://github.com/CraigDevJohnson/the-lobby), which owns every screen and sign-in (ADR 0001 there). The site calls this backend with signed requests to its Lambda address, and nothing else can reach it (ADR 0006). It is a Go/Chi server that runs on AWS Lambda through an adapter and as an ordinary server on a developer's computer (ADR 0002). The league client and the .ics writer come from the archived [soccer_scraper](https://github.com/CraigDevJohnson/soccer_scraper). Left behind on purpose: its email change alerts and DynamoDB, and its "Special Event" title for one Team; every game gets the title described under The Visitor flow instead. The league's schedule service is undocumented. The client reads the shape seen live on 2026-10-10 (`GET /teams/{id}`: a `team` object with its division, `games` with `UGameID`, the division `standings`), still accepts soccer_scraper's older `game_id`, accepts numbers or strings where the league might change its mind, and treats any answer it cannot read as the league being unavailable, never as a Team being gone. Only a 404 or 410 whose body is the league's own `{"message":"team not found"}`, or a `team` with no name, means a wrong Team ID; any other 404, such as an unknown route's, is the league being unavailable. A Team the league places at another Facility than Boise reads as not found; one with no `FacilityID` is accepted. A Team ID belongs to one season; the same people get a new one when they sign up again.
+This is one Tool behind [The Lobby](https://github.com/CraigDevJohnson/the-lobby), which owns every screen and sign-in (ADR 0001 there). The site calls this backend with signed requests to its Lambda address (ADR 0006). The only other thing that starts it is its own schedule, for the [league check](#the-league-check). It is a Go/Chi server that runs on AWS Lambda through an adapter and as an ordinary server on a developer's computer (ADR 0002). The league client and the .ics writer come from the archived [soccer_scraper](https://github.com/CraigDevJohnson/soccer_scraper). Left behind on purpose: its email change alerts and DynamoDB, and its "Special Event" title for one Team; every game gets the title described under The Visitor flow instead. The league's schedule service is undocumented. The client reads the shape seen live on 2026-10-10 (`GET /teams/{id}`: a `team` object with its division, `games` with `UGameID`, the division `standings`), still accepts soccer_scraper's older `game_id`, accepts numbers or strings where the league might change its mind, and treats any answer it cannot read as the league being unavailable, never as a Team being gone. Only a 404 or 410 whose body is the league's own `{"message":"team not found"}`, or a `team` with no name, means a wrong Team ID; any other 404, such as an unknown route's, is the league being unavailable. A Team the league places at another Facility than Boise reads as not found; one with no `FacilityID` is accepted. A Team ID belongs to one season; the same people get a new one when they sign up again.
 
 ## The Visitor flow
 
@@ -48,14 +48,27 @@ Only `GET /teams/{teamID}` includes a game's `result`. For the ROVERS game above
 
 A Session link's token carries that choice and the moment it was made, so nothing about a Visitor is stored. Games starting after that moment are in unless excluded, so games the league posts later join the link by themselves.
 
-Errors are JSON `{code, message}`: `invalid_team_id` (400), `team_not_found` (404), `invalid_link` (404), `too_large` (413), `not_found` and `method_not_allowed` for unknown routes, `league_unavailable` (503) and `internal` (500). One alarm counts `league_unavailable` log messages, and another counts the `ERROR` lines the backend writes when it returns 500.
+Errors are JSON `{code, message}`: `invalid_team_id` (400), `team_not_found` (404), `invalid_link` (404), `too_large` (413), `not_found` and `method_not_allowed` for unknown routes, `league_unavailable` (503) and `internal` (500). A metric counts the `league_unavailable` log lines, and an alarm counts the `ERROR` lines the backend writes when it returns 500. The league alarm watches the [league check](#the-league-check) instead of people's requests.
 For a Team with game rows, the backend reports `league_unavailable` if any one of `SchedGameDateTime`, `home_team.team_name` or `visitor_team.team_name` is missing from every row. An empty string or `null` counts as present and leaves that game unscheduled. An empty `games` list is valid.
 
 When the league fails for any one Team, a download, a new Session link and a Session link fetch all answer 503 rather than leaving that Team out: a file would look complete, a link would lose the Team for good, and a calendar app keeps its last full copy on a 503 but would delete the missing Team's games on a 200.
 
 When the league sends a 429 or 503 with `Retry-After`, the backend pauses new requests to the league for the specified number of seconds or until the given HTTP date. Each running instance keeps its own deadline, capped at ten minutes from the response. A later response can extend the pause. The backend ignores missing or invalid values, zero and dates in the past.
 
-During the pause, calendar requests that need the league return 503 `league_unavailable` immediately. The Directory can still serve its last Team list. The first lookup that needs the league at or after the deadline asks again. The backend logs `league_retry_after` with the status and UTC deadline once when the pause starts or extends. Each affected 503 still counts toward the existing outage alarm.
+During the pause, calendar requests that need the league return 503 `league_unavailable` immediately. The Directory can still serve its last Team list. The first lookup that needs the league at or after the deadline asks again. The backend logs `league_retry_after` with the status and UTC deadline once when the pause starts or extends. Each affected 503 still writes a `league_unavailable` line.
+
+## The league check
+
+The backend checks the league itself, so an outage shows when no one is asking. On Lambda, a schedule sends the event `{"task":"league-check"}` every 15 minutes. One check makes at most two requests, through the same client a calendar uses:
+
+1. `GET /teams/search_teams?name=B&facility_id=4`, the Teams whose name starts with B. The letter is fixed. One letter lists fewer Teams than the wildcard, which lists them all.
+2. `GET /teams/{id}` for the first Team in that list, with its games.
+
+The check passes when the code can read both answers. If the league lists no Team under B, the list alone passes. If it lists rows and none has an ID and a name, the check fails. A check ends within eight seconds and honors a `Retry-After` pause, so a check during a pause fails without asking.
+
+Each check writes one line, `league_check`, with `result` set to `ok` or `failed`, the time it took in `ms`, and the reason in `err` when it failed. A failed check writes no `league_unavailable` line, because those count the requests that people lost. It is not a Lambda error either. The league alarm is green only while a check has succeeded recently ([docs/operations/deploy.md](docs/operations/deploy.md#when-an-alarm-fires)).
+
+`soccer league-check` runs one check on a computer and exits 0 when it passes and 1 when it fails. It asks the real league unless `LEAGUE_BASE_URL` says otherwise.
 
 ## Name search and division browsing
 
@@ -91,7 +104,7 @@ and gets back the calendar text and the Remembered teams as they now are, which 
 {"calendar": "BEGIN:VCALENDAR…", "teams": [["334455", "223344"], ["654321"]]}
 ```
 
-First, each Remembered team's newest Team ID goes through the next-Session finder (`GET /teams/{teamID}/next`), at most four at a time within two seconds. On `follow`, the new Team ID goes in front and only the two newest are kept, so the calendar keeps the Session before and gets the new Team's games as soon as the league posts them, and anything older drops off. A check that fails or runs out of time leaves that team as it is until a later fetch and writes a `follow_check_failed` line, never `league_unavailable`, so the league alarm stays quiet. A Team ID the league no longer knows has nowhere to go, and a team never follows into a Team the Member already keeps as a Remembered team of its own, or into one that an earlier team in the list follows into on the same fetch.
+First, each Remembered team's newest Team ID goes through the next-Session finder (`GET /teams/{teamID}/next`), at most four at a time within two seconds. On `follow`, the new Team ID goes in front and only the two newest are kept, so the calendar keeps the Session before and gets the new Team's games as soon as the league posts them, and anything older drops off. A check that fails or runs out of time leaves that team as it is until a later fetch and writes a `follow_check_failed` line, never `league_unavailable`, because the calendar still answers. A Team ID the league no longer knows has nowhere to go, and a team never follows into a Team the Member already keeps as a Remembered team of its own, or into one that an earlier team in the list follows into on the same fetch.
 
 Each fetch reads every Team afresh, and a Team the follow check has read is not read again for the calendar. So when the league stops answering after the follow check has read every Team the calendar needs, the calendar still answers. Only a whole answer is used again: after a failed read, the calendar asks the league for that Team once more.
 
@@ -110,7 +123,7 @@ It fails as a download does, with nothing left out.
 
 ## Logs
 
-One JSON line per request with the route pattern (never the path, so link tokens and searches stay out), status, timing and user agent. The route of each `POST` says which output a person chose; the user agent on `/links/{token}` says which calendar app fetched a link. A Member link's secret never reaches this backend.
+One JSON line per request with the route pattern (never the path, so link tokens and searches stay out), status, timing and user agent. The route of each `POST` says which output a person chose; the user agent on `/links/{token}` says which calendar app fetched a link. A Member link's secret never reaches this backend. Each [league check](#the-league-check) writes one `league_check` line.
 
 ## Boise historical archive
 
@@ -142,6 +155,8 @@ task run          # http://127.0.0.1:8081 (SOCCER_ADDR to change)
 task ci           # gofmt, vet, Go and collector tests, and the OpenTofu checks below
 task lambda       # dist/soccer.zip for provided.al2023 on arm64
 task infra:check  # check formatting, validate and test infra/, infra/bootstrap and infra/archive offline
+
+go run ./cmd/soccer league-check  # ask the league once; exits 0 or 1
 ```
 
 | Variable | Meaning |
@@ -153,7 +168,7 @@ task infra:check  # check formatting, validate and test infra/, infra/bootstrap 
 
 ## Deploying it
 
-`infra/` defines the Lambda function, its Function URL, its log group and three alarms. The function grants the site's role permission to call the URL. Dev and production each use their own inputs in `infra/environments/`.
+`infra/` defines the Lambda function, its Function URL, its log group, the league check's schedule and three alarms. The function grants the site's role permission to call the URL, and the schedule permission to start it. Dev and production each use their own inputs in `infra/environments/`.
 
 On every pull request, [CI](.github/workflows/ci.yml) runs separate jobs for Go, the collector, the archive worker image and infrastructure without AWS access. `Deploy` builds `main`, applies dev, then applies production once Craig approves it in GitHub. A one-time manual apply of `infra/bootstrap` creates the deploy roles. On a computer, `task infra:plan` (`ENV=prod` for production) is for testing. [docs/operations/deploy.md](docs/operations/deploy.md) has the details and the one-time setup.
 

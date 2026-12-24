@@ -379,7 +379,7 @@ func (h *Handler) leagueError(w http.ResponseWriter, err error) {
 	case errors.Is(err, league.ErrTeamNotFound):
 		writeError(w, http.StatusNotFound, "team_not_found", "no team has that team ID")
 	case errors.Is(err, league.ErrUnavailable):
-		// A distinct line, so an alarm can email Craig when the league is down.
+		// A distinct line, so a metric can count the requests the league failed.
 		h.Log.Warn("league_unavailable", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "league_unavailable", "the league's schedule service is not answering")
 	default:

@@ -64,12 +64,13 @@ The dates are fixed when a run launches. `{seed.g9100003_start}` in a command is
 
 - Capture the action and the resulting state, not only the final answer. A `request` step records both, with the backend's log lines and the requests it sent to the league.
 - A calendar proof names the game IDs and titles it expects and the ones it must not hold.
+- A proof of the league check uses `verify check` for the command and `verify invoke` for the schedule's event. Each records a step, as `request` does.
 - A proof of what reached the league uses `--asked`, `--not-asked` or `--league-requests`.
 - A proof that a restart changes nothing uses `--restarted-since NAME`: another backend process gave this answer than the one recorded as NAME.
 - A proof of an alert line uses `--logged`, such as `league_unavailable`. A proof of one field of a log line uses `--logged-field`, such as `'request.ua=CalendarApp/1.0 (verify-soccer)'`.
 - A proof shows that its check can fail. Each recipe has a `Control` step: it runs `expect NAME --control` on an answer made without the action, with the checks that tell the two outcomes apart. It exits 0 only when every one of them fails.
 - A check compares types: `remaining=false` is not `0`. A value in quotes is the text alone, so `'teams.0.season="173"'` fails on the number 173, while `teams.0.season=173` takes both.
-- Every proof ends with `.agents/skills/verify-soccer/scripts/verify promises`, all checks passing, after the last request.
+- Every proof ends with `.agents/skills/verify-soccer/scripts/verify promises`, all checks passing, after the last step that drives the backend.
 - Report the run id, the feature and sub-feature IDs, and the step files under `.verify/<run id>/steps/`.
 - Report an unreachable path with the attempted command and the unmet precondition.
 - Do not report a skipped entry point as verified through a different path.
@@ -92,5 +93,6 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Session link](./session-link.md) covers making a link, a calendar app's fetch, final scores, games the league posts later, a failing league, and the end-of-Session notice, also when it has to wait.
 - [The next Session](./next-session.md) covers `follow`, `ask` and `none`, one-day events, and the coach that is compared but never named.
 - [Member link](./member-link.md) covers the calendar behind a Member link and Remembered teams moving on to their next Session.
+- [League check](./league-check.md) covers the scheduled check behind the league alarm: what it asks, when it passes and fails, and how a schedule's event and a command start it.
 
 Not mapped yet: the Boise archive (collector, explorer, worker image). `SKILL.md` lists what cannot be shown locally.
