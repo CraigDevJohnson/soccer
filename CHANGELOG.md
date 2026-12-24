@@ -6,9 +6,9 @@ merged. Dependency updates are left out.
 
 ## 2026-12-24
 
+- The deploy roles may now manage EventBridge rules named `soccer-<env>-*`, which can only run that deployment's function. The scheduled league check needs this. Craig applies `infra/bootstrap` by hand before the check merges.
 - A league outage and a backend error now have separate alarms. The league alarm counts only `league_unavailable` answers, and the new `soccer-<env>-server-internal-error` alarm counts the backend's `ERROR` lines.
 - One failed league request now holds the league alarm for two hours, so an outage sends one notice where it sent one for every request. The alarm no longer sends an OK, because it cleared whenever requests stopped. Dev's league alarm notifies nothing, since production asks the same league.
-- The deploy roles may now manage EventBridge rules named `soccer-<env>-*`, which can only run that deployment's function. The scheduled league check needs this. Craig applies `infra/bootstrap` by hand before the check merges.
 
 ## 2026-12-22
 
