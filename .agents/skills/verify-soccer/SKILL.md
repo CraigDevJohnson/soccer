@@ -1,6 +1,6 @@
 ---
 name: verify-soccer
-description: "Drive the Let's Plan Soccer backend (this repo's Go/Chi server, one Tool behind The Lobby) over HTTP the way the site and calendar apps call it: on a free local port, against a stand-in for the league, with proof kept under .verify/. Use it to show that a change to a route, a calendar, a Session link, a Member link or the next-Session finder works in the running server, or when asked to verify, smoke-test or demo the soccer backend."
+description: "Drive the Let's Plan Soccer backend (this repo's Go/Chi server, one Tool behind The Lobby) over HTTP the way the site and calendar apps call it: on a free local port, against a stand-in for the league, with proof kept under .verify/. Use it to show that a change to a route, a calendar, a Session link, a Member link, the next-Session finder or the scheduled league check works in the running server, or when asked to verify, smoke-test or demo the soccer backend."
 ---
 
 # Verify the Let's Plan Soccer backend
@@ -63,7 +63,7 @@ There is no sign-in to check locally.
 
 ## Drive
 
-Every request goes through the backend's own routes, as the site sends them. The route paths are the handles. Five commands do the driving.
+Every request goes through the backend's own routes, as the site sends them. The route paths are the handles. The league check has no route: a schedule's event or a command starts it. Seven commands do the driving.
 
 ```sh
 # Send one request and record it. --as names the answer for later commands.
@@ -85,11 +85,18 @@ Every request goes through the backend's own routes, as the site sends them. The
 
 # Start the same backend again with empty memory.
 .agents/skills/verify-soccer/scripts/verify restart
+
+# Run the league check: as a command, then as Lambda runs it on the schedule's event.
+.agents/skills/verify-soccer/scripts/verify check --as check-ok
+.agents/skills/verify-soccer/scripts/verify invoke '{"task":"league-check"}' --as check-lambda
 ```
 
 - `request METHOD PATH` takes `--json TEXT` for a body, `--ua TEXT` for the user agent, `--header 'Name: value'`, `--body-size BYTES` for a body of that size, and `--full` to print the whole answer. It prints the status, the answer, the lines the backend logged and what the backend asked the league. Any status is exit 0; no answer at all is exit 2.
 - `expect NAME` reads the newest answer of that name since the last `league reset`, which is how every recipe begins. An older one is from another recipe, or from an earlier pass of this one, and the check fails and says so. It checks the answer: `--status`, `--header NAME=VALUE`, `--json PATH=VALUE`, `--json-len PATH=N`, `--contains`, `--not-contains`. It checks a calendar: `--game ID[=TITLE]`, `--no-game ID`, `--event TITLE`, `--no-event TITLE`, `--event-count N`. With `--in PATH` the text and calendar checks read a text field of a JSON answer, such as `calendar` from `POST /feeds`. It checks side effects: `--logged MSG` and `--not-logged MSG` for the backend's log lines, `--logged-field MSG.FIELD=VALUE` for one field of such a line, such as `'request.ua=CalendarApp/1.0 (verify-soccer)'`, and `--asked PATH`, `--not-asked PATH` and `--league-requests N` for what reached the league. `--restarted-since OTHER` checks that another backend process gave this answer than the one recorded as OTHER, so that a `restart` came between. A JSON path is dotted, with list indexes and picks: `teams.0.name`, `games[id=9100003].remaining`. Types count: `false` is not `0`, and a value in quotes is that text alone (`'teams.0.season="173"'`); without quotes, `173` takes the number and the text.
 - `expect NAME --control` is for an answer made without the user's action. It turns the checks round: every check given must fail. It exits 0 when all of them fail and 1 when one passes. See Evidence.
+- `check` runs `soccer league-check` with the binary of this run, in a process of its own, against the stand-in. Its answer is `{"exit_code": N}`, for `expect NAME --json exit_code=0`.
+- `invoke EVENT...` runs that binary as Lambda does, against a stand-in for the Lambda Runtime API, and gives one process the events in order. Its answer has one entry in `answers` for each event: the `event`, the `response` or the `error`, the lines it `logged` and its `league_requests`. So `--json answers.1.logged.0.result=failed` reads the second event alone.
+- On an answer of `check` or `invoke`, `expect` takes `--json`, `--json-len`, `--contains`, `--logged`, `--logged-field`, `--asked` and their opposites. `--status`, `--header` and `--restarted-since` need an HTTP answer and stop with an error.
 - `league` takes `fail PATH` (the league answers 503 there), `throttle PATH` (429 with `Retry-After: 120`), `forget PATH` (the league's own not found), `post GAME_ID` (lists a game the seed withholds), `heal` (clears path overrides), `reset` (heal, withhold again, and begin a recipe) and `state`. A path is a league path: `/teams/654321`, `/teams/search_teams`, `/division_seasons/110047`.
 - After a throttled request, `league heal` clears the stand-in's reply. The backend remembers the pause until it expires or you run `restart`. Run `league heal` and `restart` before using `doctor` again, since its probe must reach the league.
 - `--run RUN_ID` on any command picks the run. See Side by side.
@@ -105,7 +112,8 @@ Every run writes its proof under `.verify/<run id>/` at the root of the checkout
 | `steps/NN-name.txt` | One step: the request as sent, the answer, the lines the backend logged for it and the requests it sent to the league |
 | `steps/NN-name.body` | The answer's body, byte for byte |
 | `steps/NN-name.json`, `steps.jsonl` | The same step as data, and the list of steps in order |
-| `backend.log` | The backend's own log for the whole run |
+| `backend.log` | The backend's own log for the whole run, the lines of `check` included |
+| `lambda.log` | The log of the processes `invoke` ran. When the function refuses an event, the Go runtime library adds a line that is not JSON, so these lines are kept apart and `promises` does not read them |
 | `league.log` | Every request the backend sent to the league stand-in |
 | `checks.log` | Every `expect` and `promises` result made while the run was live. A control's checks are listed as `EXPECTED FAIL`, or as `UNEXPECTED PASS` when one passed |
 | `doctor.txt`, `promises.txt`, `cleanup.txt`, `summary.txt` | The doctor's findings, the last promises result and the step it was run after, what cleanup stopped, the summary of the run. The summary counts the checks of `expect`, the controls and the promises apart, and its last line says whether the proof is whole |
@@ -114,7 +122,7 @@ Every run writes its proof under `.verify/<run id>/` at the root of the checkout
 
 Cleanup closes the evidence. On a stopped run, `expect` and `promises` still work with `--run RUN_ID` and print their result, but they say `not recorded` and add nothing to the folder, and `evidence` only reads it. Run every check that belongs to the proof before cleanup.
 
-`evidence` exits 0 only when the proof is whole: every file is there, at least one check was recorded by `expect` and at least one by `expect --control`, no check failed, no control's check passed, and the promises check passed after the last request. The results of `promises` are in `checks.log` too, and count as neither: a run with a request and no `expect` proves nothing. Otherwise it exits 1, and its last line says what is wrong. A failed check stays in the record, so a run with one never becomes whole: find out why it failed, then take a new run for the proof.
+`evidence` exits 0 only when the proof is whole: every file is there, at least one check was recorded by `expect` and at least one by `expect --control`, no check failed, no control's check passed, and the promises check passed after the last `request`, `check` or `invoke`. The results of `promises` are in `checks.log` too, and count as neither: a run with a request and no `expect` proves nothing. Otherwise it exits 1, and its last line says what is wrong. A failed check stays in the record, so a run with one never becomes whole: find out why it failed, then take a new run for the proof.
 
 Proof standards for this repo:
 
@@ -169,7 +177,7 @@ A live run is never touched: clean it up first. Exit 1 means a run it was told t
 
 Both scripts are executable and use the Python standard library only.
 
-- `scripts/verify` is the one command to run. `verify --help` and `verify <command> --help` list every option. Commands: `launch`, `doctor`, `request`, `expect`, `events`, `league`, `restart`, `promises`, `evidence`, `runs`, `cleanup`, `prune`.
+- `scripts/verify` is the one command to run. `verify --help` and `verify <command> --help` list every option. Commands: `launch`, `doctor`, `request`, `check`, `invoke`, `expect`, `events`, `league`, `restart`, `promises`, `evidence`, `runs`, `cleanup`, `prune`.
 - `scripts/league_standin.py` is the league stand-in. `verify launch` starts it and `verify cleanup` stops it, so you seldom need to start it yourself. Started by hand, it serves on a free loopback port and does not return until it is stopped. So start it in the background, keep its PID, and stop that PID when you are done, all in one shell call, with its files in a folder outside the checkout:
 
   ```sh
@@ -204,7 +212,7 @@ The servers keep running between commands. If your shell stops background proces
 
 These cannot be shown locally, or are not mapped yet. Do not report them as verified by this skill.
 
-- **The deployed backend.** The Lambda adapter (payload format 2.0), the Function URL that only the site's role may call, the alarms and `task infra:smoke`. They need AWS, a live system.
+- **The deployed backend.** The Lambda service itself, the Function URL that only the site's role may call, the schedule that sends the league check's event, the metric filters, the alarms and `task infra:smoke`. They need AWS, a live system. `invoke` shows only what the binary does with an event it is given.
 - **The site.** The Let's Plan Soccer page, sign-in, how the site serves Session links and Member links to calendar apps, and its Google and iCloud writes. They belong to The Lobby.
 - **The league itself.** Whether the league's live answers still have the shape the client reads. Every proof here reads the stand-in. Showing it takes requests to the league, a third party, and its answers name real Teams. This skill makes none.
 - **A moving clock.** A `since` later than now and a game that starts this very second, which nothing here covers. The Team list's hourly refresh and `directory_stale`, the six hours of division facts, the eight quiet days, the five minutes of an empty Team list. `go test ./...` holds them with its own clocks.
