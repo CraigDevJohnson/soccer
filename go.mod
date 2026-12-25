@@ -1,6 +1,6 @@
 module github.com/CraigDevJohnson/soccer
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/arran4/golang-ical v0.4.0
