@@ -91,9 +91,9 @@ probe() {
   if [ "$rc" = 0 ]; then
     RESULT=allowed
     cleanup || exit 1
-  elif printf '%s' "$out" | grep -q 'service control policy\|permissions boundary\|session policy'; then
+  elif grep -q 'service control policy\|permissions boundary\|session policy' <<<"$out"; then
     RESULT=other
-  elif printf '%s' "$out" | grep -q 'not authorized to perform: cloudwatch:PutMetricAlarm'; then
+  elif grep -q 'not authorized to perform: cloudwatch:PutMetricAlarm' <<<"$out"; then
     RESULT=denied
   else
     RESULT=other

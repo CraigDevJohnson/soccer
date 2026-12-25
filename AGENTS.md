@@ -11,7 +11,9 @@ Guidance for AI coding agents working in this repository.
 
 ## Commands
 
-- `task ci`: gofmt, vet, the Go and collector tests, and the offline OpenTofu checks. Needs no credentials; run it before pushing.
+- `task ci`: the secret scan, gofmt, vet, the Go and collector tests, govulncheck, and the offline OpenTofu checks. Needs no credentials, but govulncheck reads Go's vulnerability database; run it before pushing.
+- `task secrets`, `task vuln`: the secret scan or govulncheck alone.
+- `task lint`: ShellCheck, hadolint, TFLint and Trivy over the scripts, the archive Dockerfile and `infra/`. CI runs it; `task ci` does not.
 - `task test`, `task fmt`, `task vet`: one step each.
 - `task run`: serve on http://127.0.0.1:8081.
 - `task lambda`: build `dist/soccer.zip`, which CI also builds.

@@ -172,7 +172,7 @@ The calendar server needs Go (see `go.mod`) and [Task](https://taskfile.dev). Fo
 
 ```sh
 task run          # http://127.0.0.1:8081 (SOCCER_ADDR to change)
-task ci           # gofmt, vet, Go and collector tests, and the OpenTofu checks below
+task ci           # secret scan, gofmt, vet, Go and collector tests, govulncheck, and the OpenTofu checks below
 task lambda       # dist/soccer.zip for provided.al2023 on arm64
 task infra:check  # check formatting, validate and test infra/, infra/bootstrap and infra/archive offline
 
