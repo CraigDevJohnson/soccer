@@ -57,7 +57,7 @@ resource "aws_lambda_function" "worker" {
   image_uri                      = "${aws_ecr_repository.worker.repository_url}@${var.image_digest}"
   role                           = aws_iam_role.worker[0].arn
   architectures                  = [var.architecture]
-  memory_size                    = 2048
+  memory_size                    = 4096 # the first live job peaked at 2,031 MB; a daily job is larger
   timeout                        = 900
   reserved_concurrent_executions = 1
   ephemeral_storage { size = 2048 }
