@@ -141,12 +141,38 @@ tasks:
     cmds:
       - go vet ./...
 
-  ci:
-    desc: Run the local Go, collector, explorer and offline infrastructure checks
+  secrets:
+    desc: Scan the commits and working files for secrets with the Gitleaks version CI pins
     cmds:
+      - scripts/scan-secrets.sh
+
+  vuln:
+    desc: Fail if the backend's code can reach a known vulnerability in Go or a module
+    cmds:
+      # Scan with the Go version in go.mod, which Deploy ships. A newer Go on
+      # this computer would otherwise hide the pinned version's findings.
+      - GOTOOLCHAIN="$(awk '$1 == "go" { print "go" $2 }' go.mod)" go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  lint:
+    desc: Lint the shell scripts, archive Dockerfile and OpenTofu (needs shellcheck, hadolint, tflint and trivy)
+    cmds:
+      - shellcheck scripts/*.sh
+      - hadolint scripts/boise_collect/Dockerfile.archive
+      - tflint --init
+      - for: [infra, infra/bootstrap, infra/archive]
+        cmd: tflint --config "{{.ROOT_DIR}}/.tflint.hcl" --chdir {{.ITEM}}
+      # The checks built into the pinned release, so a result changes only
+      # when the pin or the code does.
+      - trivy config --quiet --exit-code 1 --skip-check-update --skip-version-check --disable-telemetry --ignorefile .trivyignore.yaml --skip-dirs '**/.terraform*' .
+
+  ci:
+    desc: Run the local secret, Go, vulnerability, collector, explorer and offline infrastructure checks
+    cmds:
+      - task: secrets
       - task: fmt:check
       - task: vet
       - task: test
+      - task: vuln
       - task: collector:test
       - task: explorer:check
       - task: infra:check

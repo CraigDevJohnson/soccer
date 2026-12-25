@@ -1,0 +1,4 @@
+# The one Dockerfile here builds the archive worker's Lambda image: task lint.
+ignored:
+  - DL3045 # the Lambda base image sets WORKDIR to /var/task, where the code belongs
+  - DL4006 # the one pipe is printf into tr, inside a test that fails on empty input

@@ -78,6 +78,60 @@ jobs:
       - name: Audit workflow and Dependabot security
         run: '"$RUNNER_TEMP/workflow-scanners/zizmor" --offline --strict-collection .github'
 
+  vulnerabilities:
+    name: Go vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: 3.x
+      - run: task vuln
+
+  lint:
+    name: Scripts and infrastructure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: 3.x
+      - name: Install the linters
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linters"
+          cd "$RUNNER_TEMP/linters"
+          fetch() {
+            curl --fail --silent --show-error --location --retry 3 --output "$1" "https://github.com/$2"
+            echo "$3  $1" | sha256sum --check --strict
+          }
+          fetch shellcheck.tar.gz koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.gz \
+            11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
+          tar -xzf shellcheck.tar.gz --strip-components=1 shellcheck-v0.12.0/shellcheck
+          fetch hadolint hadolint/hadolint/releases/download/v2.17.0/hadolint-linux-x86_64 \
+            f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3
+          chmod +x hadolint
+          fetch tflint.zip terraform-linters/tflint/releases/download/v0.66.0/tflint_linux_amd64.zip \
+            22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e
+          unzip -q tflint.zip tflint
+          fetch trivy.tar.gz aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          tar -xzf trivy.tar.gz trivy
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Lint the scripts, Dockerfile and OpenTofu
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # tflint --init reads the AWS ruleset's release
+        run: task lint
+
   go-patch:
     name: Go patch
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

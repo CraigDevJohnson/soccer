@@ -11,6 +11,7 @@ merged. Dependency updates are left out.
 - The dev Boise archive worker moves to the image built from `main` at `604454a`, the first that writes the last known games file. This merge updates the dev worker, which stays off. Production keeps its image until it gets the same one.
 - While the league is down, `GET /teams/{teamID}?last_known=true` can answer with the coming games the Boise archive last saw, marked with the time they were checked and at most seven days old. The archive worker writes them to one small file after each verified refresh. Downloads, calendar links and Google events never use them. Craig applies `infra/bootstrap` by hand before this merges, because the function's role now reads that file.
 - The production Boise archive inputs no longer name the temporary staging access. The final generation was uploaded on 2026-12-24, then imported, verified and checked against its recovery copy on 2026-12-25, and the runbook records the result. This merge deploys nothing. Craig approves the role's removal plan separately.
+- `task ci` now scans for secrets and for Go vulnerabilities the code can reach. Pull requests also run govulncheck, ShellCheck, hadolint, TFLint and Trivy. The secret scan allows one phrase in the archive plan where it skipped the whole file.
 
 ## 2026-12-24
 

@@ -1,0 +1,24 @@
+# Trivy findings accepted for this project: task lint. Each entry names its
+# files, so the same finding anywhere else still fails.
+misconfigurations:
+  - id: AWS-0132
+    paths: [infra/archive/storage.tf, infra/archive/recovery.tf]
+    statement: The archive buckets use S3's own encryption. A customer managed key adds a monthly charge and a key policy, and access is already limited by role.
+  - id: AWS-0033
+    paths: [infra/archive/storage.tf]
+    statement: The worker image holds only this public repository's code, so a customer managed key protects nothing more.
+  - id: AWS-0017
+    paths: [infra/lambda.tf]
+    statement: CloudWatch encrypts the log group with its own key. The logs hold route patterns, never paths, tokens or searches.
+  - id: AWS-0089
+    paths: [infra/archive/storage.tf, infra/archive/recovery.tf]
+    statement: Only this project's roles can reach the private archive buckets. Access logs would need another bucket to keep.
+  - id: AWS-0066
+    paths: [infra/lambda.tf]
+    statement: One function that calls one service. Its request log already gives each request's duration.
+  - id: DS-0002
+    paths: [scripts/boise_collect/Dockerfile.archive]
+    statement: Lambda runs the image as its own least-privileged user, so AWS says to leave USER out.
+  - id: DS-0026
+    paths: [scripts/boise_collect/Dockerfile.archive]
+    statement: Lambda does not use HEALTHCHECK.
