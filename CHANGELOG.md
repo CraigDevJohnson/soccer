@@ -6,7 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-25
 
-- The Boise archive worker gets 4,096 MB of memory, up from 2,048 MB. The production trial peaked at 2,031 MB, and a daily run makes about twice as many requests. Collection stays off and the schedule stays disabled.
+- The Boise archive worker gets 4,096 MB of memory, up from 2,048 MB. It holds the whole archive in memory and needs about 1,310 MB today. Daily runs are estimated to add about 13 MB each, so the old limit would last about two months and this one about seven. Collection stays off and the schedule stays disabled.
 - The production Boise archive worker moves to the image that writes the last known games file, the one dev runs. Craig approves the production apply. Collection stays off and the schedule stays disabled.
 - The dev Boise archive worker moves to the image built from `main` at `604454a`, the first that writes the last known games file. This merge updates the dev worker, which stays off. Production keeps its image until it gets the same one.
 - While the league is down, `GET /teams/{teamID}?last_known=true` can answer with the coming games the Boise archive last saw, marked with the time they were checked and at most seven days old. The archive worker writes them to one small file after each verified refresh. Downloads, calendar links and Google events never use them. Craig applies `infra/bootstrap` by hand before this merges, because the function's role now reads that file.
