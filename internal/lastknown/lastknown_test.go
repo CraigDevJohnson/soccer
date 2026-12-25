@@ -184,6 +184,21 @@ func TestAnOwnDivisionThatListsNoGamesStillDecides(t *testing.T) {
 	}
 }
 
+// An older list of another division changes nothing but the date.
+func TestTheOwnOrNewestDivisionDescribesTheTeam(t *testing.T) {
+	raw := `{"version":1,"divisions":[
+		{"id":"100","name":"Coed B","season":176,"game_minutes":35,"checked_at":"2027-01-15T08:00:02Z","teams":[{"id":"1","name":"ROVERS"}],
+		 "games":[{"id":"10","start":"2027-01-20T19:00:00","field":"1","home_id":"1","home":"ROVERS","away_id":"4","away":"FINCHES"}]},
+		{"id":"101","name":"Coed C","season":175,"game_minutes":null,"checked_at":"2027-01-13T08:00:02Z","teams":[],
+		 "games":[{"id":"21","start":"2027-01-21T19:00:00","field":"2","home_id":"1","home":"OLD ROVERS","away_id":"4","away":"OLD FINCHES"}]}]}`
+	for id, name := range map[string]string{"1": "ROVERS", "4": "FINCHES"} {
+		team, err := from(raw).Team(t.Context(), id, checked)
+		if err != nil || len(team.Games) != 2 || team.Name != name || team.Season != "176" || team.GameLength != 35*time.Minute {
+			t.Errorf("%s: %+v, %v", id, team, err)
+		}
+	}
+}
+
 func TestAGameLengthWithAFractionSpoilsNothing(t *testing.T) {
 	raw := strings.Replace(sample(t), `"game_minutes": 35`, `"game_minutes": 35.5`, 1)
 	team, err := from(raw).Team(t.Context(), "500001", checked)

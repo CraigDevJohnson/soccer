@@ -78,6 +78,14 @@ func (d division) gameLength() time.Duration {
 	return time.Duration(d.GameMinutes * float64(time.Minute))
 }
 
+// season is empty when the league gave none.
+func season(d division) string {
+	if d.Season <= 0 {
+		return ""
+	}
+	return strconv.Itoa(d.Season)
+}
+
 // Team returns the Team's games that have not started by now, or ErrNone when
 // there are none or its own division was last checked more than MaxAge ago. The
 // league can list a Team's game in another division, and can name no division
@@ -109,6 +117,7 @@ func (g *Games) Team(ctx context.Context, teamID string, now time.Time) (Team, e
 			return Team{}, ErrNone
 		}
 		team.Division = league.Division{ID: d.ID, Name: d.Name, Code: d.Code}
+		team.Season = season(d)
 		team.GameLength = d.gameLength()
 		team.CheckedAt = d.CheckedAt
 	}
@@ -138,15 +147,16 @@ func (g *Games) Team(ctx context.Context, teamID string, now time.Time) (Team, e
 			if start.Before(now) {
 				continue
 			}
-			team.Name = name
+			// Its own division, or else the newest list, describes the Team.
+			if len(team.Games) == 0 {
+				team.Name = name
+				if own < 0 {
+					team.Season = season(d)
+					team.GameLength = d.gameLength()
+				}
+			}
 			if team.CheckedAt.IsZero() || d.CheckedAt.Before(team.CheckedAt) {
 				team.CheckedAt = d.CheckedAt
-			}
-			if d.Season > 0 {
-				team.Season = strconv.Itoa(d.Season)
-			}
-			if own < 0 {
-				team.GameLength = d.gameLength()
 			}
 			team.Games = append(team.Games, league.Game{
 				ID: game.ID, Start: start, Field: game.Field,
