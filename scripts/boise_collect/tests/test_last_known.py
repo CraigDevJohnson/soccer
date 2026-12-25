@@ -67,6 +67,16 @@ class LastKnownTests(HostedCase):
         self.refresh(division(game(1, PLAYED), game(3, LATER), game(2, COMING)))
         self.assertEqual({**self.file(), "generation": "0" * 64}, json.loads(SAMPLE.read_text()))
 
+    def test_a_team_the_league_gives_no_division_keeps_its_games(self):
+        # The backend finds a Team by its games, listed under teams or not.
+        unplaced = game(2, COMING)
+        for name in ("home_team", "visitor_team"):
+            unplaced[name] = {**unplaced[name], "UDivSeasonID": 0}
+        self.refresh(division(unplaced))
+        (only,) = self.file()["divisions"]
+        self.assertEqual((only["teams"], self.games()), ([], ["2"]))
+        self.assertEqual((only["games"][0]["home_id"], only["games"][0]["home"]), ("500001", "TEAM 500001"))
+
     def test_it_holds_no_coach_player_or_result(self):
         self.refresh(division(game(1, PLAYED), game(2, COMING)))
         text = json.dumps(self.file())

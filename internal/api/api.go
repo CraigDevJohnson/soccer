@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -59,9 +60,10 @@ type LeagueStatus interface {
 // does not take the backend itself to be down.
 const requestDeadline = 6 * time.Second
 
-// leagueShare is how long a request that takes last known games waits for the
-// league, so that a league that hangs leaves time to read them.
-const leagueShare = requestDeadline - 1500*time.Millisecond
+// lastKnownAfter is how long a request that takes last known games waits for
+// the league before it also starts reading them, so that a league that hangs
+// until the deadline leaves them ready.
+const lastKnownAfter = requestDeadline - 1500*time.Millisecond
 
 // LastKnownGames finds the games a Team had when the archive last checked, as
 // lastknown.Games does.
@@ -180,9 +182,15 @@ type lastKnownSchedule struct {
 // teamOrLastKnown prefers the league, and answers from the archive only when
 // the league fails.
 func (h *Handler) teamOrLastKnown(w http.ResponseWriter, r *http.Request, id string) {
-	ctx, cancel := context.WithTimeout(r.Context(), leagueShare)
-	s, err := schedule.Combine(ctx, h.Teams, []string{id}, h.now())
-	cancel()
+	read := sync.OnceValues(func() (lastKnownSchedule, error) { return h.lastKnown(r.Context(), id) })
+	early := time.AfterFunc(lastKnownAfter, func() {
+		// A panic here would take the whole process down. The read below
+		// panics again, where the request's recoverer sees it.
+		defer func() { _ = recover() }()
+		_, _ = read()
+	})
+	s, err := schedule.Combine(r.Context(), h.Teams, []string{id}, h.now())
+	early.Stop()
 	if err == nil {
 		h.writeTeam(w, r, s)
 		return
@@ -191,7 +199,7 @@ func (h *Handler) teamOrLastKnown(w http.ResponseWriter, r *http.Request, id str
 		h.scheduleError(w, err)
 		return
 	}
-	known, knownErr := h.lastKnown(r.Context(), id)
+	known, knownErr := read()
 	if knownErr != nil {
 		if !errors.Is(knownErr, lastknown.ErrNone) && !errors.Is(knownErr, context.Canceled) {
 			h.Log.Warn("last_known_unavailable", "err", knownErr)
@@ -210,11 +218,13 @@ func (h *Handler) lastKnown(ctx context.Context, id string) (lastKnownSchedule, 
 	if err != nil {
 		return answer, err
 	}
-	team, err := h.LastKnown.Team(ctx, id, h.now())
+	// One time for both, or a game or a check could pass its limit between.
+	now := h.now()
+	team, err := h.LastKnown.Team(ctx, id, now)
 	if err != nil {
 		return answer, err
 	}
-	answer.Schedule, err = schedule.Combine(ctx, archived{team.Team}, []string{id}, h.now())
+	answer.Schedule, err = schedule.Combine(ctx, archived{team.Team}, []string{id}, now)
 	if team.GameLength > 0 {
 		for i, g := range answer.Games {
 			answer.Games[i].End = g.Start.Add(team.GameLength)

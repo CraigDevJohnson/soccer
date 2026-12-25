@@ -3,9 +3,11 @@ package lastknown
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +85,70 @@ func TestTeamLeavesOutGamesThatHaveStarted(t *testing.T) {
 	}
 	if _, err := games.Team(t.Context(), "999999", checked); !errors.Is(err, ErrNone) {
 		t.Errorf("unknown team: %v", err)
+	}
+}
+
+// The league can list a Team's game in another division, or name no division
+// for a Team at all.
+func TestTeamFindsItsGamesInEveryDivision(t *testing.T) {
+	const day = 24 * time.Hour
+	raw := func(home, other time.Duration) string {
+		return fmt.Sprintf(`{"version":1,"divisions":[
+			{"id":"100","name":"Coed B","code":"CB","season":176,"game_minutes":35,"checked_at":%q,
+			 "teams":[{"id":"1","name":"ROVERS"},{"id":"2","name":"OWLS"}],
+			 "games":[{"id":"10","start":"2027-01-20T19:00:00","field":"1","home_id":"1","home":"ROVERS","away_id":"2","away":"OWLS"},
+			          {"id":"30","start":"2027-01-22T19:00:00","field":"1","home_id":"1","home":"ROVERS","away_id":"3","away":"HAWKS"}]},
+			{"id":"101","name":"Coed C","code":"CC","season":176,"game_minutes":45,"checked_at":%q,
+			 "teams":[{"id":"3","name":"HAWKS"}],
+			 "games":[{"id":"21","start":"2027-01-21T19:00:00","field":"2","home_id":"3","home":"HAWKS","away_id":"1","away":"ROVERS"},
+			          {"id":"30","start":"2027-01-22T20:00:00","field":"2","home_id":"1","home":"ROVERS","away_id":"3","away":"HAWKS"},
+			          {"id":"22","start":"2027-01-23T19:00:00","field":"2","home_id":"4","home":"FINCHES","away_id":"3","away":"HAWKS"}]}]}`,
+			checked.Add(-home).Format(time.RFC3339), checked.Add(-other).Format(time.RFC3339))
+	}
+	coedB := league.Division{ID: "100", Name: "Coed B", Code: "CB"}
+	for _, tt := range []struct {
+		name        string
+		home, other time.Duration
+		id          string
+		games       string
+		age         time.Duration
+		division    league.Division
+		length      time.Duration
+		start30     int
+	}{
+		{"the older check dates them all", day, 2 * day, "1", "10 21 30", 2 * day, coedB, 35 * time.Minute, 19},
+		{"the newer copy of a game wins", 2 * day, day, "1", "10 21 30", 2 * day, coedB, 35 * time.Minute, 20},
+		{"a division too old gives none", day, 8 * day, "1", "10 30", day, coedB, 35 * time.Minute, 19},
+		{"its own division too old", 8 * day, day, "1", "21 30", day, coedB, 35 * time.Minute, 20},
+		{"no division lists it", day, day, "4", "22", day, league.Division{}, 45 * time.Minute, 0},
+	} {
+		team, err := from(raw(tt.home, tt.other)).Team(t.Context(), tt.id, checked)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		var ids []string
+		for _, g := range team.Games {
+			ids = append(ids, g.ID)
+			if g.ID == "30" && g.Start.Hour() != tt.start30 {
+				t.Errorf("%s: game 30 starts %v", tt.name, g.Start)
+			}
+		}
+		slices.Sort(ids)
+		if strings.Join(ids, " ") != tt.games || !team.CheckedAt.Equal(checked.Add(-tt.age)) {
+			t.Errorf("%s: games %v checked %v", tt.name, ids, team.CheckedAt)
+		}
+		if team.Name == "" || team.Season != "176" || team.Division != tt.division || team.GameLength != tt.length {
+			t.Errorf("%s: %+v", tt.name, team)
+		}
+	}
+}
+
+func TestAGameLengthWithAFractionSpoilsNothing(t *testing.T) {
+	raw := strings.Replace(sample(t), `"game_minutes": 35`, `"game_minutes": 35.5`, 1)
+	team, err := from(raw).Team(t.Context(), "500001", checked)
+	if err != nil || team.GameLength != 35*time.Minute+30*time.Second {
+		t.Errorf("%v, %v", team.GameLength, err)
 	}
 }
 
