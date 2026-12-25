@@ -24,10 +24,10 @@ A bug fix starts with a test that fails without it.
 ## Pull requests
 
 - Branch from `main` and keep each pull request to one topic.
-- The `main` ruleset requires seven checks. Codex also reviews each pull request.
+- The `main` ruleset requires nine checks. Codex also reviews each pull request.
   - [CI](.github/workflows/ci.yml) runs `Go`, `Infrastructure`, `Collector (Python 3.11)`, `Collector (Python 3.15)` and `Archive worker image`.
-  - [Security](.github/workflows/security.yml) runs `Secret scan` and `Workflow security` on pull requests.
-- Security also runs `Go vulnerabilities` (govulncheck, which fails only on a vulnerability the code can reach) and `Scripts and infrastructure` (`task lint`). Both report without blocking a merge until the ruleset requires them. Record an accepted Trivy finding in `.trivyignore.yaml` with its file and reason.
+  - [Security](.github/workflows/security.yml) runs `Secret scan`, `Workflow security`, `Go vulnerabilities` and `Scripts and infrastructure` on pull requests.
+- `Go vulnerabilities` runs govulncheck, which fails only on a vulnerability the code can reach. `Scripts and infrastructure` runs `task lint`. Record an accepted Trivy finding in `.trivyignore.yaml` with its file and reason.
 - `task secrets` scans with the Gitleaks version that the Security workflow pins. If it flags text that is not a secret, allow that exact text in `.gitleaks.toml`, never a whole file.
 - The separate [Session link proof](.github/workflows/verify-soccer.yml) runs on pull requests and pushes to `main` that change `cmd/`, `internal/`, `go.mod`, `go.sum`, the `verify-soccer` skill, the proof script or its workflow. It is optional for merging.
 - Merge with Squash and merge. A push to `main` that changes deployed files normally starts `Deploy`. For auto-merged Dependabot updates, the next daily [Deploy catch-up](docs/operations/deploy.md#catching-up-after-auto-merges) starts any missing deployment. Dev goes first and production waits for Craig's approval. Docs alone deploy nothing.
