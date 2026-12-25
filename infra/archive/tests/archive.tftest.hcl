@@ -101,7 +101,7 @@ run "worker_and_schedule_have_separate_minimal_roles" {
   }
   assert {
     condition = (
-      aws_lambda_function.worker[0].memory_size == 2048 && aws_lambda_function.worker[0].timeout == 900 &&
+      aws_lambda_function.worker[0].memory_size == 4096 && aws_lambda_function.worker[0].timeout == 900 &&
       aws_lambda_function.worker[0].reserved_concurrent_executions == 1 && one(aws_lambda_function.worker[0].ephemeral_storage).size >= 2048 &&
       one(aws_lambda_function.worker[0].architectures) == "arm64" && endswith(aws_lambda_function.worker[0].image_uri, "@${var.image_digest}") &&
       one(aws_lambda_function.worker[0].environment).variables["ARCHIVE_BUCKET"] == "soccer-archive-dev-111122223333"
