@@ -88,7 +88,7 @@ While the league is down, `GET /teams/{teamID}?last_known=true` can answer with 
 - **Seven days.** Games are offered for at most seven days after the archive last checked the Team's division. The league can also list a Team's game in another division; `checked_at` is then the older of the two checks. After seven days, for a Team with no coming games in the file, or when the file cannot be read, the answer is the usual 503. It never says that a Team has no games. An unreadable file also logs `last_known_unavailable`.
 - **Never in a calendar.** The archive's copy can miss games the league posted later, and a calendar app would delete those. No other route takes `last_known`: a download, a Session link, a Member link and Google events still answer 503.
 
-The archive worker writes the file, `control/last-known-games.json`, after each verified refresh. It holds divisions with coming games, their Teams and those games, and no coaches, players or results. `LAST_KNOWN_BUCKET` names the bucket. Dev collects nothing, so dev has no file and always answers 503.
+The archive worker writes the file, `control/last-known-games.json`, after each verified refresh. It holds the coming games, the Teams that play in them and when each Team's own division was last checked, and no coaches, players or results. A game that a division took off its list stays out, even when another division's older list still has it. `LAST_KNOWN_BUCKET` names the bucket. Dev collects nothing, so dev has no file and always answers 503.
 
 ## Name search and division browsing
 

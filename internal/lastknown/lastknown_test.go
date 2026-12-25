@@ -158,6 +158,32 @@ func TestATeamsOwnDivisionDecidesItsSevenDays(t *testing.T) {
 	}
 }
 
+// The worker names the Team under its own division even when only another
+// division lists its games, and gives no time for one it never checked.
+func TestAnOwnDivisionThatListsNoGamesStillDecides(t *testing.T) {
+	for _, tt := range []struct {
+		name, own string
+		shown     bool
+	}{
+		{"checked eight days ago", `"` + checked.Add(-8*24*time.Hour).Format(time.RFC3339) + `"`, false},
+		{"never checked", "null", false},
+		{"checked five days ago", `"` + checked.Add(-5*24*time.Hour).Format(time.RFC3339) + `"`, true},
+	} {
+		raw := strings.Replace(twoDivisions(0, 24*time.Hour), `{"version":1,"divisions":[`, `{"version":1,"divisions":[
+			{"id":"102","name":"Coed D","code":"CD","season":176,"game_minutes":40,"checked_at":`+tt.own+`,"teams":[{"id":"4","name":"FINCHES"}],"games":[]},`, 1)
+		team, err := from(raw).Team(t.Context(), "4", checked)
+		if !tt.shown {
+			if !errors.Is(err, ErrNone) {
+				t.Errorf("%s: %+v, %v", tt.name, team, err)
+			}
+			continue
+		}
+		if err != nil || len(team.Games) != 1 || !team.CheckedAt.Equal(checked.Add(-5*24*time.Hour)) || team.Division.Name != "Coed D" {
+			t.Errorf("%s: %+v, %v", tt.name, team, err)
+		}
+	}
+}
+
 func TestAGameLengthWithAFractionSpoilsNothing(t *testing.T) {
 	raw := strings.Replace(sample(t), `"game_minutes": 35`, `"game_minutes": 35.5`, 1)
 	team, err := from(raw).Team(t.Context(), "500001", checked)

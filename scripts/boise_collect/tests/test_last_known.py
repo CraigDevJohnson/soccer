@@ -29,10 +29,17 @@ def game(ident, start, home=500001, away=500002):
             "SchedGameDateTime": start + ".000Z", "home_team": side(home), "visitor_team": side(away)}
 
 
-def division(*games):
-    return response({"division_season": {"UDivSeasonID": 100, "FacilityID": 4, "Season": 176, "GameLength": 35},
+def between(ident, start):
+    """A game of division 101's HAWKS against division 100's ROVERS."""
+    value = game(ident, start, home=500003, away=500001)
+    value["home_team"] = {**value["home_team"], "UDivSeasonID": 101, "division_name": "Coed C", "div_code": "CC"}
+    return value
+
+
+def division(*games, ident=100):
+    return response({"division_season": {"UDivSeasonID": ident, "FacilityID": 4, "Season": 176, "GameLength": 35},
                      "games": list(games), "teams": None,
-                     "player_standings": [{"UPlayerID": 888001, "UDivSeasonID": 100, "UTeamID": 500001,
+                     "player_standings": [{"UPlayerID": 888001, "UDivSeasonID": ident, "UTeamID": 500003 if ident == 101 else 500001,
                                            "FacilityID": 4, "goals": 9}]})
 
 
@@ -76,6 +83,52 @@ class LastKnownTests(HostedCase):
         (only,) = self.file()["divisions"]
         self.assertEqual((only["teams"], self.games()), ([], ["2"]))
         self.assertEqual((only["games"][0]["home_id"], only["games"][0]["home"]), ("500001", "TEAM 500001"))
+
+    def refresh_two(self, first, second, through=DAY):
+        """ROVERS (500001) is in division 100 and HAWKS (500003) in 101."""
+        self.responses = [response([{"UDivSeasonID": 100}, {"UDivSeasonID": 101}]), response({"data": {}}), first, second]
+        return self.invoke({"operation": "refresh", "through": through, "days": 1, "budget": 4})
+
+    def blocks(self):
+        return {d["id"]: d for d in self.file()["divisions"]}
+
+    def test_a_teams_own_division_is_there_when_only_another_lists_its_game(self):
+        self.refresh_two(division(game(1, PLAYED)), division(between(2, COMING), ident=101))
+        first = self.blocks()
+        self.assertEqual(first["100"]["teams"], [{"id": "500001", "name": "TEAM 500001"}])
+        self.assertEqual((first["100"]["name"], first["100"]["games"]), ("Coed B", []))
+        self.advance(86400)
+        self.refresh_two(Response(404, b""), division(between(2, COMING), ident=101), through="2010-09-27")
+        later = self.blocks()
+        self.assertEqual(later["100"]["checked_at"], first["100"]["checked_at"])
+        self.assertEqual(later["100"]["teams"], first["100"]["teams"])
+        self.assertNotEqual(later["101"]["checked_at"], first["101"]["checked_at"])
+
+    def test_a_division_the_league_never_answered_for_has_no_check(self):
+        self.refresh_two(Response(404, b""), division(between(2, COMING), ident=101))
+        own = self.blocks()["100"]
+        self.assertEqual((own["checked_at"], own["games"], [t["id"] for t in own["teams"]]), (None, [], ["500001"]))
+
+    def test_a_game_one_division_dropped_goes_from_the_others_older_list(self):
+        for failed in ("101", "100"):
+            with self.subTest(failed=failed):
+                self.setUp()
+                both = lambda *games: [division(*games), division(*games, ident=101)]
+                self.refresh_two(*both(between(2, COMING), between(4, LATER)))
+                self.assertEqual(self.games(), ["2", "4", "2", "4"])
+                self.advance(86400)
+                answers = both(between(3, LATER), between(4, LATER))
+                answers[int(failed) - 100] = Response(404, b"")
+                self.refresh_two(*answers, through="2010-09-27")
+                games = {ident: [g["id"] for g in d["games"]] for ident, d in self.blocks().items()}
+                self.assertEqual(games.pop(failed), ["4"])
+                self.assertEqual(list(games.values()), [["3", "4"]])
+
+    def test_a_game_only_the_other_division_ever_listed_stays(self):
+        self.refresh_two(division(game(5, LATER)), division(between(2, COMING), ident=101))
+        self.advance(86400)
+        self.refresh_two(division(game(5, LATER)), Response(404, b""), through="2010-09-27")
+        self.assertEqual([g["id"] for g in self.blocks()["101"]["games"]], ["2"])
 
     def test_it_holds_no_coach_player_or_result(self):
         self.refresh(division(game(1, PLAYED), game(2, COMING)))

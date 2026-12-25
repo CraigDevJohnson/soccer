@@ -16,44 +16,62 @@ KEY = "control/last-known-games.json"
 
 
 def document(conn, generation, now):
-    """Return each division's coming games as the league listed them when that
-    division was last checked. A division without any is left out."""
+    """Return the coming games of each division as the league listed them when
+    that division was last checked, and the Teams of each that play in any of
+    them. A Team's own division is here even with no coming game on its list,
+    because its check decides how long the Team's games may be shown."""
     names = dict(conn.execute("SELECT id,name FROM teams"))
     since = datetime.fromtimestamp(now, BOISE).strftime("%Y-%m-%dT%H:%M:%S")
-    divisions = {}
+    games, playing = {}, set()
     # Only the newest list counts. The games table also keeps games that the
-    # league has since taken off a division's list.
+    # league has since taken off a division's list. A game between divisions is
+    # on both lists, so it also goes when the other one dropped it more recently.
     rows = conn.execute(
-        """SELECT d.id,d.name,d.season_number,d.game_minutes,r.last_success_at,o.data_json
-           FROM divisions d
-           JOIN resources r ON r.kind='division' AND r.key=d.id
-           JOIN game_observations o ON o.snapshot_id=r.last_success_snapshot_id
-           WHERE json_extract(o.data_json,'$.start_local')>=?
-           ORDER BY d.id,json_extract(o.data_json,'$.start_local'),o.game_id""", (since,))
-    for ident, name, season, minutes, checked, data in rows:
+        """SELECT r.key,o.data_json
+           FROM resources r JOIN game_observations o ON o.snapshot_id=r.last_success_snapshot_id
+           WHERE r.kind='division' AND json_extract(o.data_json,'$.start_local')>=?
+             AND NOT EXISTS (
+               SELECT 1 FROM game_observations past
+               JOIN snapshots s ON s.id=past.snapshot_id AND s.kind='division'
+               JOIN resources other ON other.kind='division' AND other.key=s.key
+               WHERE past.game_id=o.game_id AND other.last_success_at>r.last_success_at
+                 AND NOT EXISTS (SELECT 1 FROM game_observations newest
+                                 WHERE newest.snapshot_id=other.last_success_snapshot_id
+                                   AND newest.game_id=o.game_id))
+           ORDER BY json_extract(o.data_json,'$.start_local'),o.game_id""", (since,))
+    for ident, data in rows:
         game = json.loads(data)
         home, away = names.get(game["home_id"]), names.get(game["away_id"])
         # The live schedule also leaves out a game until all of these are known.
         if not (home and away and game["field"]):
             continue
-        division = divisions.setdefault(ident, {
-            "id": ident, "name": name, "code": None, "season": season, "game_minutes": minutes,
-            "checked_at": datetime.fromtimestamp(checked, timezone.utc).isoformat(timespec="seconds"),
-            "teams": [], "games": []})
-        division["games"].append({"id": game["id"], "start": game["start_local"], "field": game["field"],
-                                  "home_id": game["home_id"], "home": home,
-                                  "away_id": game["away_id"], "away": away})
-    for ident, division in divisions.items():
-        playing = {game[side] for game in division["games"] for side in ("home_id", "away_id")}
-        for team, name, code, division_name in conn.execute(
-                """SELECT id,name,json_extract(data_json,'$.div_code'),json_extract(data_json,'$.division_name')
-                   FROM teams WHERE division_id=? ORDER BY id""", (ident,)):
-            if team in playing:
-                division["teams"].append({"id": team, "name": name})
-                # The league names a division on its Teams, and not always on itself.
-                division["name"] = division["name"] or division_name
-                division["code"] = division["code"] or code
-    return {"version": 1, "generation": generation, "divisions": list(divisions.values())}
+        playing |= {game["home_id"], game["away_id"]}
+        games.setdefault(ident, []).append({
+            "id": game["id"], "start": game["start_local"], "field": game["field"],
+            "home_id": game["home_id"], "home": home, "away_id": game["away_id"], "away": away})
+    teams = {}
+    for team, name, ident, code, division_name in conn.execute(
+            """SELECT id,name,division_id,json_extract(data_json,'$.div_code'),json_extract(data_json,'$.division_name')
+               FROM teams WHERE division_id IS NOT NULL ORDER BY id"""):
+        if team in playing:
+            teams.setdefault(ident, []).append((team, name, code, division_name))
+    divisions = []
+    for ident in sorted(games.keys() | teams.keys()):
+        name, season, minutes, checked = conn.execute(
+            """SELECT d.name,d.season_number,d.game_minutes,r.last_success_at
+               FROM (SELECT ? AS id) wanted LEFT JOIN divisions d ON d.id=wanted.id
+               LEFT JOIN resources r ON r.kind='division' AND r.key=wanted.id""", (ident,)).fetchone()
+        own = teams.get(ident, [])
+        divisions.append({
+            "id": ident,
+            # The league names a division on its Teams, and not always on itself.
+            "name": name or next((t[3] for t in own if t[3]), None),
+            "code": next((t[2] for t in own if t[2]), None),
+            "season": season, "game_minutes": minutes,
+            # Null when the league never answered for this division.
+            "checked_at": checked and datetime.fromtimestamp(checked, timezone.utc).isoformat(timespec="seconds"),
+            "teams": [{"id": t[0], "name": t[1]} for t in own], "games": games.get(ident, [])})
+    return {"version": 1, "generation": generation, "divisions": divisions}
 
 
 def publish(objects, value):

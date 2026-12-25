@@ -24,8 +24,8 @@ const MaxAge = 7 * 24 * time.Hour
 var ErrNone = errors.New("no last known games for the team")
 
 // Team is a Team with the games the league listed for it. CheckedAt is the
-// older of its own division's check and those of the divisions that listed them. GameLength is its own
-// division's, and zero when the league gave none.
+// older of its own division's check and those of the divisions that listed
+// them. GameLength is its own division's, and zero when the league gave none.
 type Team struct {
 	league.Team
 	CheckedAt  time.Time
@@ -81,8 +81,9 @@ func (d division) gameLength() time.Duration {
 // Team returns the Team's games that have not started by now, or ErrNone when
 // there are none or its own division was last checked more than MaxAge ago. The
 // league can list a Team's game in another division, and can name no division
-// for a Team, so every recently checked division's games count. The file is read on every call:
-// calls come only during an outage.
+// for a Team, so every recently checked division's games count. The file names
+// each Team under its own division, also when that division lists none of its
+// games. The file is read on every call: calls come only during an outage.
 func (g *Games) Team(ctx context.Context, teamID string, now time.Time) (Team, error) {
 	raw, err := g.Read(ctx)
 	if err != nil {
