@@ -46,10 +46,15 @@ func TestEncodeRefusesBadSelections(t *testing.T) {
 	for i := range long {
 		long[i] = "g"
 	}
+	eleven := make([]string, 11)
+	for i := range eleven {
+		eleven[i] = strconv.Itoa(700001 + i)
+	}
 	for name, sel := range map[string]schedule.Selection{
 		"no teams":     {Since: now},
 		"epoch since":  {TeamIDs: []string{"111111"}, Since: time.Unix(0, 0)},
 		"bad team":     {TeamIDs: []string{"12"}, Since: now},
+		"eleven teams": {TeamIDs: eleven, Since: now},
 		"empty game":   {TeamIDs: []string{"111111"}, Excluded: []string{""}, Since: now},
 		"too many":     {TeamIDs: []string{"111111"}, Excluded: long, Since: now},
 		"long game ID": {TeamIDs: []string{"111111"}, Included: []string{string(make([]byte, maxGameID+1))}, Since: now},
