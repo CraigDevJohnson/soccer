@@ -38,6 +38,10 @@ task archive:restore -- --manifest "$install_dir/generations/$generation/manifes
 
 Set `generation` to the directory name printed by export and `restore_dir` to a new directory. Keep the original and an independent verified local copy. The rehearsal bundle was 39,553,015 bytes compressed. Its SHA-256 was `28ccf021480acc51a7cc44260125a916206cdda536fe48b25600c3ee39a4db9d`. The 17 restored tables matched all source rows including their identifiers. A later collection produces a different generation. Re-export the final frozen dataset at cutover.
 
+The Mac writer has been frozen since 2026-12-24 for the handoff. Its launcher is not executable and `data/boise-history` is read-only, so the collector stops at its own lock before any request. The export and the explorer only read the dataset and still work. The final export that day printed generation `22f8760ee3236d33e0b8c7d5bce748e2d125a13c57906b947cf65ffb2d3c8d7f`. That is the generation rehearsed in dev, because nothing was collected in between. Its bundle is 40,083,435 bytes with SHA-256 `4dd42cb24cb8c847ed9c18e3d3c5e48ac985c3d89251a2e8b0919433782a4526`. A new private restore matched the source in all 10,144 evidence files, both reports and 17 tables with 458,516 rows.
+
+To undo the freeze, restore the owner's write permission on `data/boise-history` and the execute permission on `bin/lps-boise-collector`. Do that only after an operator has chosen the Mac as the one authoritative copy.
+
 ## Bootstrap dev on an approved plan
 
 1. Land reviewed source through the repository's normal process. Configure the GitHub environments `archive-image-dev`, `archive-import-dev`, `archive-infra-dev`, `archive-run-dev` and `archive-activation-dev` to accept only `main`. Require Craig's approval for import, collection and activation. Restrict the corresponding production environments, `archive-infra-plan-prod` and `archive-recovery-prod`, to `main` before creating their roles. The plan-only role previews changes before approval. Require Craig’s review on the production environments that publish images, apply infrastructure, import, invoke or activate the worker. The OIDC trust includes the repository and owner IDs. A branch rule on each environment is part of that trust.
@@ -59,8 +63,11 @@ Each upload from the Mac is a manual data write. The AWS foundation's rule G3 al
 | Environment | Approved | Generation | Created once and read back | Temporary access |
 |---|---|---|---|---|
 | dev | 2026-12-24 | `22f8760ee3236d33e0b8c7d5bce748e2d125a13c57906b947cf65ffb2d3c8d7f` | `archive.tar.gz` and `manifest.json` under `staging/<generation>/` in `soccer-archive-dev-793680745829` | `soccer-archive-dev-stage`, which only Craig's workloads administrator session could assume. The archive inputs stopped naming it on 2026-12-24, after the import was verified. A reviewed role change removes it. |
+| prod | 2026-12-24 | `22f8760ee3236d33e0b8c7d5bce748e2d125a13c57906b947cf65ffb2d3c8d7f` | `archive.tar.gz` and `manifest.json` under `staging/<generation>/` in `soccer-archive-prod-793680745829` | `soccer-archive-prod-stage`, which only Craig's workloads administrator session can assume. A reviewed role change removes it after the import is verified. |
 
 The dev upload ran on 2026-12-24. [Run 51695327112](https://github.com/CraigDevJohnson/soccer/actions/runs/51695327112) imported the generation, and [run 51695980055](https://github.com/CraigDevJohnson/soccer/actions/runs/51695980055) restored and verified it. Its receipt shows 10,144 evidence files and 17 tables with 458,516 rows, the same totals as the export on the Mac. The staged copy stays in the bucket. No archive role can delete an object there.
+
+The production upload is the same generation, exported again from the frozen Mac. It runs once the role's approved plan is applied.
 
 ## Run one bounded refresh
 
