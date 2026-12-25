@@ -93,6 +93,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Session link](./session-link.md) covers making a link, a calendar app's fetch, final scores, games the league posts later, a failing league, and the end-of-Session notice, also when it has to wait.
 - [The next Session](./next-session.md) covers `follow`, `ask` and `none`, one-day events, and the coach that is compared but never named.
 - [Member link](./member-link.md) covers the calendar behind a Member link and Remembered teams moving on to their next Session.
+- [Last known games](./last-known-games.md) covers the archive's games that the page may show while the league is down, their seven-day limit, and that no calendar gets them.
 - [League check](./league-check.md) covers the scheduled check behind the league alarm: what it asks, when it passes and fails, and how a schedule's event and a command start it.
 
 Not mapped yet: the Boise archive (collector, explorer, worker image). `SKILL.md` lists what cannot be shown locally.

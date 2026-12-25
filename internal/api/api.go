@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/CraigDevJohnson/soccer/internal/calendar"
+	"github.com/CraigDevJohnson/soccer/internal/lastknown"
 	"github.com/CraigDevJohnson/soccer/internal/league"
 	"github.com/CraigDevJohnson/soccer/internal/link"
 	"github.com/CraigDevJohnson/soccer/internal/next"
@@ -34,6 +35,9 @@ type Handler struct {
 	Divisions league.DivisionSeasons
 	// League says whether the league's schedule service is answering.
 	League LeagueStatus
+	// LastKnown supplies games for GET /teams/{teamID}?last_known=true while
+	// the league is down. No calendar route may use it. With nil there are none.
+	LastKnown LastKnownGames
 	// Next finds the Team that carries a Team on into the next Session.
 	Next NextFinder
 	// LinkBaseURL, when set, is the public address Session link tokens are
@@ -54,6 +58,16 @@ type LeagueStatus interface {
 // the league hangs the site still gets this backend's league_unavailable and
 // does not take the backend itself to be down.
 const requestDeadline = 6 * time.Second
+
+// leagueShare is how long a request that takes last known games waits for the
+// league, so that a league that hangs leaves time to read them.
+const leagueShare = requestDeadline - 1500*time.Millisecond
+
+// LastKnownGames finds the games a Team had when the archive last checked, as
+// lastknown.Games does.
+type LastKnownGames interface {
+	Team(ctx context.Context, teamID string, now time.Time) (lastknown.Team, error)
+}
 
 // NextFinder finds a Team's next Session, as next.Resolver does, reading the
 // Team itself from src.
@@ -130,12 +144,22 @@ func (h *Handler) searchTeams(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"teams": nonNil(teams)})
 }
 
-// GET /teams/{teamID} is the only route with a Team's own result.
+// GET /teams/{teamID} is the only route with a Team's own result, and with
+// ?last_known=true the only one that may answer from the archive.
 func (h *Handler) team(w http.ResponseWriter, r *http.Request) {
-	s, ok := h.wholeSchedule(w, r, h.Teams, []string{chi.URLParam(r, "teamID")})
+	id := chi.URLParam(r, "teamID")
+	if h.LastKnown != nil && r.URL.Query().Get("last_known") == "true" {
+		h.teamOrLastKnown(w, r, id)
+		return
+	}
+	s, ok := h.wholeSchedule(w, r, h.Teams, []string{id})
 	if !ok {
 		return
 	}
+	h.writeTeam(w, r, s)
+}
+
+func (h *Handler) writeTeam(w http.ResponseWriter, r *http.Request, s schedule.Schedule) {
 	h.setGameEnds(r.Context(), s.Games)
 	for i := range s.Games {
 		g := &s.Games[i]
@@ -143,6 +167,67 @@ func (h *Handler) team(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, s)
 }
+
+// lastKnownSchedule is a Team's games from the archive. The time they were
+// checked is what tells this answer from the league's own.
+type lastKnownSchedule struct {
+	schedule.Schedule
+	LastKnown struct {
+		CheckedAt time.Time `json:"checked_at"`
+	} `json:"last_known"`
+}
+
+// teamOrLastKnown prefers the league, and answers from the archive only when
+// the league fails.
+func (h *Handler) teamOrLastKnown(w http.ResponseWriter, r *http.Request, id string) {
+	ctx, cancel := context.WithTimeout(r.Context(), leagueShare)
+	s, err := schedule.Combine(ctx, h.Teams, []string{id}, h.now())
+	cancel()
+	if err == nil {
+		h.writeTeam(w, r, s)
+		return
+	}
+	if !errors.Is(err, league.ErrUnavailable) {
+		h.scheduleError(w, err)
+		return
+	}
+	known, knownErr := h.lastKnown(r.Context(), id)
+	if knownErr != nil {
+		if !errors.Is(knownErr, lastknown.ErrNone) && !errors.Is(knownErr, context.Canceled) {
+			h.Log.Warn("last_known_unavailable", "err", knownErr)
+		}
+		h.scheduleError(w, err)
+		return
+	}
+	// The league still failed this request, so the metric still counts it.
+	h.Log.Warn("league_unavailable", "err", err)
+	writeJSON(w, http.StatusOK, known)
+}
+
+func (h *Handler) lastKnown(ctx context.Context, id string) (lastKnownSchedule, error) {
+	var answer lastKnownSchedule
+	id, err := league.ValidTeamID(id)
+	if err != nil {
+		return answer, err
+	}
+	team, err := h.LastKnown.Team(ctx, id, h.now())
+	if err != nil {
+		return answer, err
+	}
+	answer.Schedule, err = schedule.Combine(ctx, archived{team.Team}, []string{id}, h.now())
+	if team.GameLength > 0 {
+		for i, g := range answer.Games {
+			answer.Games[i].End = g.Start.Add(team.GameLength)
+		}
+	}
+	answer.LastKnown.CheckedAt = team.CheckedAt
+	return answer, err
+}
+
+// archived hands schedule.Combine a Team already read from the archive.
+type archived struct{ team league.Team }
+
+func (a archived) Team(context.Context, string) (league.Team, error) { return a.team, nil }
 
 // GET /teams/{teamID}/next: the Team in the next Session with this Team's
 // name and coach, or the Teams for the person to choose from.

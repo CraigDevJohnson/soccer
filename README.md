@@ -24,6 +24,7 @@ Downloads, Session links, Member links and Google event bodies use the same word
 | Method and path | What it does |
 |---|---|
 | `GET /teams/{teamID}` | One Team and its games. Each game has a `remaining` flag, the side IDs (`home_id`, `away_id`) when available and an optional `result` for played games |
+| `GET /teams/{teamID}?last_known=true` | The same, or while the league is down the games the archive last saw, marked `last_known` (see [Last known games](#last-known-games)) |
 | `GET /teams/{teamID}/next` | The Team that carries this one on into the next Session, or the Teams to choose from |
 | `GET /schedule?team=…&team=…` | Several Teams combined (up to 10); a game between two of them appears once. Teams that can't be read are listed in `failed` |
 | `GET /teams?q=…` | Name search at the Facility (a Team ID matches too) |
@@ -78,6 +79,16 @@ Each check writes one line, `league_check`, with `result` set to `ok` or `failed
 An answer counts for 20 minutes, longer than the 15 between checks. A failure counts for one minute. After that, the next `GET /league` runs one check itself, at most two requests to the league, and requests that arrive meanwhile share it. So each instance asks for this at most once a minute while the league fails, and not at all while the schedule reaches it. During a `Retry-After` pause it answers `false` without asking.
 
 An outage is this route's answer and not a request someone lost. So it writes neither a `league_unavailable` nor a `league_check` line, and the league alarm does not see it.
+
+## Last known games
+
+While the league is down, `GET /teams/{teamID}?last_known=true` can answer with the coming games the [Boise archive](#boise-historical-archive) saw when it last checked the Team's division. That answer has the usual shape plus `"last_known": {"checked_at": "..."}`, which the page must show. Without `last_known` in the answer, the games came from the league. Craig decided this on 2026-12-24 ([the-lobby#342](https://github.com/CraigDevJohnson/the-lobby/issues/342)).
+
+- **The league comes first.** The backend asks the league every time and reads the archive's file only when the league fails. Such a request waits 4.5 seconds for the league, not six, so a league that hangs leaves time to read the file. The league still failed the request, so it writes its `league_unavailable` line.
+- **Seven days.** Games are offered for at most seven days after the archive last checked the division. After that, for a Team with no coming games in the file, or when the file cannot be read, the answer is the usual 503. It never says that a Team has no games. An unreadable file also logs `last_known_unavailable`.
+- **Never in a calendar.** The archive's copy can miss games the league posted later, and a calendar app would delete those. No other route takes `last_known`: a download, a Session link, a Member link and Google events still answer 503.
+
+The archive worker writes the file, `control/last-known-games.json`, after each verified refresh. It holds divisions with coming games, their Teams and those games, and no coaches, players or results. `LAST_KNOWN_BUCKET` names the bucket. Dev collects nothing, so dev has no file and always answers 503.
 
 ## Name search and division browsing
 
@@ -173,6 +184,7 @@ go run ./cmd/soccer league-check  # ask the league once; exits 0 or 1
 | `LEAGUE_BASE_URL` | The league's schedule service; defaults to `https://lps-api-prod.lps-test.com` |
 | `LEAGUE_FACILITY_ID` | The Facility in the league's `GET /facilities` list; defaults to `4`, Boise |
 | `LINK_BASE_URL` | Public address Session link tokens are appended to, such as `https://craigdevjohnson.com/soccer/link/`; when unset, `POST /links` returns only the token |
+| `LAST_KNOWN_BUCKET` | The archive bucket that holds the [last known games](#last-known-games); when unset, there are none |
 | `SOCCER_ADDR` | Local listen address |
 
 ## Deploying it

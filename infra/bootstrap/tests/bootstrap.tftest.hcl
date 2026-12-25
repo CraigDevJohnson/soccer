@@ -211,7 +211,9 @@ run "the_function_role_changes_only_inside_the_boundary_which_stays_on" {
   }
   assert {
     condition = alltrue([for env, boundary in aws_iam_policy.server_boundary : (
-      length(jsondecode(boundary.policy).Statement) == 1 &&
+      length(jsondecode(boundary.policy).Statement) == 2 &&
+      jsondecode(boundary.policy).Statement[1].Action == ["s3:GetObject"] &&
+      jsondecode(boundary.policy).Statement[1].Resource == ["arn:aws:s3:::soccer-archive-${env}-793680745829/control/last-known-games.json"] &&
       toset(jsondecode(boundary.policy).Statement[0].Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]) &&
       jsondecode(boundary.policy).Statement[0].Resource == ["arn:aws:logs:us-west-2:793680745829:log-group:/aws/lambda/soccer-${env}-*:*"]
     )])

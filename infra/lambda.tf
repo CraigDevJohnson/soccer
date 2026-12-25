@@ -7,12 +7,16 @@ locals {
   name           = "${var.resource_prefix}-${var.site_environment}-server"
   log_group_name = "/aws/lambda/${local.name}"
 
+  # The same environment's Boise archive (infra/archive).
+  archive_bucket = "soccer-archive-${var.site_environment}-${var.account_id}"
+
   # The settings the code reads (README); the optional ones are left out
   # rather than set empty, so the code's defaults apply.
   environment = { for key, value in {
     LINK_BASE_URL      = var.link_base_url
     LEAGUE_BASE_URL    = var.league_base_url
     LEAGUE_FACILITY_ID = var.league_facility_id
+    LAST_KNOWN_BUCKET  = local.archive_bucket
   } : key => value if value != null }
 }
 
@@ -35,8 +39,9 @@ resource "aws_iam_role" "server" {
   permissions_boundary = var.permissions_boundary_arn
 }
 
-# Least privilege (aws-design.md G7): the function writes its own log group
-# and touches nothing else in AWS. The league is reached over the internet.
+# Least privilege (aws-design.md G7): the function writes its own log group,
+# reads the one archive file the page may show while the league is down, and
+# touches nothing else in AWS. The league is reached over the internet.
 resource "aws_iam_role_policy" "server" {
   name = "logs"
   role = aws_iam_role.server.id
@@ -47,6 +52,11 @@ resource "aws_iam_role_policy" "server" {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = ["${aws_cloudwatch_log_group.server.arn}:*"]
+      }, {
+      Sid      = "LastKnownGamesOnly"
+      Effect   = "Allow"
+      Action   = ["s3:GetObject"]
+      Resource = ["arn:aws:s3:::${local.archive_bucket}/control/last-known-games.json"]
     }]
   })
 }

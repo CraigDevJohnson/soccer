@@ -20,6 +20,7 @@ import (
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 
 	"github.com/CraigDevJohnson/soccer/internal/api"
+	"github.com/CraigDevJohnson/soccer/internal/lastknown"
 	"github.com/CraigDevJohnson/soccer/internal/league"
 	"github.com/CraigDevJohnson/soccer/internal/next"
 )
@@ -46,6 +47,9 @@ func main() {
 		Next:        &next.Resolver{Lists: directory, Divisions: divisions},
 		LinkBaseURL: os.Getenv("LINK_BASE_URL"),
 		Log:         log,
+	}
+	if bucket := os.Getenv("LAST_KNOWN_BUCKET"); bucket != "" {
+		h.LastKnown = lastknown.FromS3(bucket)
 	}
 	handler := h.Router()
 	check := func(ctx context.Context) bool { return league.RunCheck(ctx, client, log) }

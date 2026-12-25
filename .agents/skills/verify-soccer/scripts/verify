@@ -1444,7 +1444,16 @@ def driven_run(args):
 
 def backend_env(state):
     """What every process of this run's binary starts with, however it is started."""
-    env = clean_env({"LEAGUE_BASE_URL": "http://127.0.0.1:%d" % state["league"]["port"]})
+    standin = "http://127.0.0.1:%d" % state["league"]["port"]
+    env = clean_env({
+        "LEAGUE_BASE_URL": standin,
+        # The stand-in is also S3, for the one archive file the backend reads.
+        "LAST_KNOWN_BUCKET": "soccer-archive-verify",
+        "AWS_ENDPOINT_URL_S3": standin,
+        "AWS_REGION": "us-west-2",
+        "AWS_ACCESS_KEY_ID": "verify",
+        "AWS_SECRET_ACCESS_KEY": "verify",
+    })
     if state.get("link_base_url"):
         env["LINK_BASE_URL"] = state["link_base_url"]
     return env
@@ -1767,7 +1776,7 @@ def cmd_league(args):
     port = (state.get("league") or {}).get("port")
     if not port:
         die("run %s has no league stand-in" % run.id)
-    needs = {"fail": "path", "forget": "path", "throttle": "path", "post": "game"}
+    needs = {"fail": "path", "forget": "path", "throttle": "path", "post": "game", "archive": "days"}
     params = None
     if args.action in needs:
         if not args.value:
@@ -1796,7 +1805,8 @@ def cmd_league(args):
     shown = [
         "%s %s" % (word, ", ".join(told.get(key, [])) or "nothing")
         for word, key in (
-            ("fails", "failing"), ("forgets", "forgotten"), ("throttles", "throttled"), ("has posted", "posted")
+            ("fails", "failing"), ("forgets", "forgotten"), ("throttles", "throttled"), ("has posted", "posted"),
+            ("has the archive checked", "archive"),
         )
     ]
     print("league stand-in: " + "; ".join(shown))
@@ -2589,14 +2599,15 @@ def main(argv=None):
     sub = add("league", "change what the league stand-in answers")
     sub.add_argument(
         "action",
-        choices=["state", "fail", "forget", "throttle", "post", "heal", "reset"],
+        choices=["state", "fail", "forget", "throttle", "post", "archive", "heal", "reset"],
         help=(
             "fail PATH returns 503. forget PATH returns the league's own not found. "
             "throttle PATH returns 429 with Retry-After 120. post GAME_ID lists a withheld game. "
-            "heal clears path overrides. reset also withholds games again. state shows current settings."
+            "archive DAYS makes the archive's last known games, checked that many days ago, readable. "
+            "heal clears path overrides. reset also withholds games and the archive again. state shows current settings."
         ),
     )
-    sub.add_argument("value", nargs="?", help="the league path, such as /teams/654321, or the game id")
+    sub.add_argument("value", nargs="?", help="the league path, such as /teams/654321, the game id, or the days")
     sub.set_defaults(run_command=cmd_league)
 
     sub = add("restart", "stop the run's backend and start the same binary again, with empty memory")

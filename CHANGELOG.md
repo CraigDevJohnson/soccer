@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-24
 
+- While the league is down, `GET /teams/{teamID}?last_known=true` can answer with the coming games the Boise archive last saw, marked with the time they were checked and at most seven days old. The archive worker writes them to one small file after each verified refresh. Downloads, calendar links and Google events never use them. Craig applies `infra/bootstrap` by hand before this merges, because the function's role now reads that file.
 - `GET /league` says whether the league's schedule service is answering, so the site can warn before anyone looks a Team up. It answers from what the backend last heard and asks the league only when that is too old. A request now ends after 6 seconds, down from 8, so when the league hangs the site gets `league_unavailable` before it stops waiting at 7.
 - The dev Boise archive inputs no longer name the temporary staging access. The rehearsal generation was uploaded, imported and verified in dev that day, and the runbook records the result. This merge deploys nothing. Craig approves the role's removal plan separately.
 - The dev Boise archive inputs now name temporary staging access for one rehearsal generation, and the runbook records Craig's approval of that one-time upload. This merge deploys nothing. Craig approves the role plan separately.
