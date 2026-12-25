@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-24
 
+- The dev Boise archive inputs no longer name the temporary staging access. The rehearsal generation was uploaded, imported and verified in dev that day, and the runbook records the result. This merge deploys nothing. Craig approves the role's removal plan separately.
 - The dev Boise archive inputs now name temporary staging access for one rehearsal generation, and the runbook records Craig's approval of that one-time upload. This merge deploys nothing. Craig approves the role plan separately.
 - The dev Boise archive now names its first worker image, built from `main` at `1152131`. This merge deploys nothing. Craig approves the first worker plan separately, and the worker starts with collection off and a disabled schedule.
 - The backend now checks the league every 15 minutes, and the league alarm watches the checks that succeed. This replaces the two-hour hold. The alarm goes off when no check has succeeded for 40 minutes, also when the check itself stops running. One failed check sends nothing. It sends an OK again, which now means that the league answered. The first deploy sends one ALARM and then an OK. `soccer league-check` runs one check on a computer.
