@@ -51,6 +51,7 @@ SWEEP = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 # the route does not take. A new route goes here in the same change.
 ROUTES = (
     "/healthz",
+    "/league",
     "/teams",
     "/teams/{teamID}",
     "/teams/{teamID}/next",

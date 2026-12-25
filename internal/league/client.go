@@ -36,6 +36,9 @@ type Client struct {
 
 	mu      sync.Mutex
 	retryAt time.Time
+	last    outcome
+
+	asking sync.Mutex // held while Answering asks the league
 }
 
 // NewClient returns a Client for Boise with a 10-second timeout per request.
@@ -127,6 +130,12 @@ func (c *Client) Team(ctx context.Context, teamID string) (Team, error) {
 	if err != nil {
 		return Team{}, err
 	}
+	team, err := c.readTeam(ctx, id)
+	c.note(err)
+	return team, err
+}
+
+func (c *Client) readTeam(ctx context.Context, id string) (Team, error) {
 	resp, err := c.get(ctx, "/teams/"+id)
 	if err != nil {
 		return Team{}, err
@@ -272,14 +281,10 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, ctx.Err()
 	}
-	clock := c.Now
-	if clock == nil {
-		clock = time.Now
-	}
 	c.mu.Lock()
 	retryAt := c.retryAt
 	c.mu.Unlock()
-	if clock().Before(retryAt) {
+	if c.now().Before(retryAt) {
 		return nil, ErrUnavailable
 	}
 
@@ -296,7 +301,7 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-		c.rememberRetryAfter(resp, clock())
+		c.rememberRetryAfter(resp, c.now())
 	}
 	return resp, nil
 }
@@ -373,6 +378,12 @@ const sweepPrefixes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 // Only the fixed searches here are ever sent: "%", "_" and "[ ]" are
 // wildcards to the league, so text a person typed must never reach it.
 func (c *Client) TeamList(ctx context.Context) ([]Listed, error) {
+	teams, err := c.readTeamList(ctx)
+	c.note(err)
+	return teams, err
+}
+
+func (c *Client) readTeamList(ctx context.Context) ([]Listed, error) {
 	rows, err := c.searchTeams(ctx, "%")
 	if err != nil {
 		return nil, err
