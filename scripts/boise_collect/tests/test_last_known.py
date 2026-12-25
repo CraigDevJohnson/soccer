@@ -124,6 +124,16 @@ class LastKnownTests(HostedCase):
                 self.assertEqual(games.pop(failed), ["4"])
                 self.assertEqual(list(games.values()), [["3", "4"]])
 
+    def test_teams_that_change_division_keep_their_games(self):
+        # Their old division, checked last, no longer lists the game.
+        self.refresh_two(division(ident=100), division(game(2, COMING), ident=101))
+        moved = game(2, COMING)
+        self.advance(86400)
+        self.refresh_two(division(moved), division(ident=101), through="2010-09-27")
+        blocks = self.blocks()
+        self.assertEqual([g["id"] for g in blocks["100"]["games"]], ["2"])
+        self.assertEqual([t["id"] for t in blocks["100"]["teams"]], ["500001", "500002"])
+
     def test_a_game_only_the_other_division_ever_listed_stays(self):
         self.refresh_two(division(game(5, LATER)), division(between(2, COMING), ident=101))
         self.advance(86400)

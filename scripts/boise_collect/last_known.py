@@ -25,7 +25,8 @@ def document(conn, generation, now):
     games, playing = {}, set()
     # Only the newest list counts. The games table also keeps games that the
     # league has since taken off a division's list. A game between divisions is
-    # on both lists, so it also goes when the other one dropped it more recently.
+    # on both lists, so it also goes when the other Team's division dropped it
+    # more recently. A division that its Teams have left says nothing about it.
     rows = conn.execute(
         """SELECT r.key,o.data_json
            FROM resources r JOIN game_observations o ON o.snapshot_id=r.last_success_snapshot_id
@@ -35,6 +36,8 @@ def document(conn, generation, now):
                JOIN snapshots s ON s.id=past.snapshot_id AND s.kind='division'
                JOIN resources other ON other.kind='division' AND other.key=s.key
                WHERE past.game_id=o.game_id AND other.last_success_at>r.last_success_at
+                 AND s.key IN (SELECT division_id FROM teams WHERE id IN (
+                   json_extract(o.data_json,'$.home_id'),json_extract(o.data_json,'$.away_id')))
                  AND NOT EXISTS (SELECT 1 FROM game_observations newest
                                  WHERE newest.snapshot_id=other.last_success_snapshot_id
                                    AND newest.game_id=o.game_id))
