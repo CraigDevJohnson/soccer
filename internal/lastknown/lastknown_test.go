@@ -88,12 +88,10 @@ func TestTeamLeavesOutGamesThatHaveStarted(t *testing.T) {
 	}
 }
 
-// The league can list a Team's game in another division, or name no division
-// for a Team at all.
-func TestTeamFindsItsGamesInEveryDivision(t *testing.T) {
-	const day = 24 * time.Hour
-	raw := func(home, other time.Duration) string {
-		return fmt.Sprintf(`{"version":1,"divisions":[
+// twoDivisions is a file whose two divisions were checked this long before
+// checked. ROVERS is in the first and also plays in the second.
+func twoDivisions(home, other time.Duration) string {
+	return fmt.Sprintf(`{"version":1,"divisions":[
 			{"id":"100","name":"Coed B","code":"CB","season":176,"game_minutes":35,"checked_at":%q,
 			 "teams":[{"id":"1","name":"ROVERS"},{"id":"2","name":"OWLS"}],
 			 "games":[{"id":"10","start":"2027-01-20T19:00:00","field":"1","home_id":"1","home":"ROVERS","away_id":"2","away":"OWLS"},
@@ -103,8 +101,13 @@ func TestTeamFindsItsGamesInEveryDivision(t *testing.T) {
 			 "games":[{"id":"21","start":"2027-01-21T19:00:00","field":"2","home_id":"3","home":"HAWKS","away_id":"1","away":"ROVERS"},
 			          {"id":"30","start":"2027-01-22T20:00:00","field":"2","home_id":"1","home":"ROVERS","away_id":"3","away":"HAWKS"},
 			          {"id":"22","start":"2027-01-23T19:00:00","field":"2","home_id":"4","home":"FINCHES","away_id":"3","away":"HAWKS"}]}]}`,
-			checked.Add(-home).Format(time.RFC3339), checked.Add(-other).Format(time.RFC3339))
-	}
+		checked.Add(-home).Format(time.RFC3339), checked.Add(-other).Format(time.RFC3339))
+}
+
+// The league can list a Team's game in another division, or name no division
+// for a Team at all.
+func TestTeamFindsItsGamesInEveryDivision(t *testing.T) {
+	const day = 24 * time.Hour
 	coedB := league.Division{ID: "100", Name: "Coed B", Code: "CB"}
 	for _, tt := range []struct {
 		name        string
@@ -119,10 +122,10 @@ func TestTeamFindsItsGamesInEveryDivision(t *testing.T) {
 		{"the older check dates them all", day, 2 * day, "1", "10 21 30", 2 * day, coedB, 35 * time.Minute, 19},
 		{"the newer copy of a game wins", 2 * day, day, "1", "10 21 30", 2 * day, coedB, 35 * time.Minute, 20},
 		{"a division too old gives none", day, 8 * day, "1", "10 30", day, coedB, 35 * time.Minute, 19},
-		{"its own division too old", 8 * day, day, "1", "21 30", day, coedB, 35 * time.Minute, 20},
+		{"its own older check still dates it", 2 * day, day, "2", "10", 2 * day, coedB, 35 * time.Minute, 0},
 		{"no division lists it", day, day, "4", "22", day, league.Division{}, 45 * time.Minute, 0},
 	} {
-		team, err := from(raw(tt.home, tt.other)).Team(t.Context(), tt.id, checked)
+		team, err := from(twoDivisions(tt.home, tt.other)).Team(t.Context(), tt.id, checked)
 		if err != nil {
 			t.Errorf("%s: %v", tt.name, err)
 			continue
@@ -141,6 +144,17 @@ func TestTeamFindsItsGamesInEveryDivision(t *testing.T) {
 		if team.Name == "" || team.Season != "176" || team.Division != tt.division || team.GameLength != tt.length {
 			t.Errorf("%s: %+v", tt.name, team)
 		}
+	}
+}
+
+// Another division that lists the Team's games never stretches the limit.
+func TestATeamsOwnDivisionDecidesItsSevenDays(t *testing.T) {
+	raw := twoDivisions(MaxAge, 24*time.Hour)
+	if team, err := from(raw).Team(t.Context(), "1", checked); err != nil || team.CheckedAt != checked.Add(-MaxAge) {
+		t.Errorf("at seven days: %v, %v", team.CheckedAt, err)
+	}
+	if team, err := from(raw).Team(t.Context(), "1", checked.Add(time.Second)); !errors.Is(err, ErrNone) {
+		t.Errorf("a second later: %+v, %v", team, err)
 	}
 }
 

@@ -24,7 +24,7 @@ const MaxAge = 7 * 24 * time.Hour
 var ErrNone = errors.New("no last known games for the team")
 
 // Team is a Team with the games the league listed for it. CheckedAt is the
-// oldest check among the divisions that listed them. GameLength is its own
+// older of its own division's check and those of the divisions that listed them. GameLength is its own
 // division's, and zero when the league gave none.
 type Team struct {
 	league.Team
@@ -66,10 +66,22 @@ type listedTeam struct {
 	ID string `json:"id"`
 }
 
+// recent says whether the division was checked within MaxAge. A missing time
+// reads as year 1, which is too old. A time still to come says nothing about
+// the age.
+func (d division) recent(now time.Time) bool {
+	age := now.Sub(d.CheckedAt)
+	return age >= 0 && age <= MaxAge
+}
+
+func (d division) gameLength() time.Duration {
+	return time.Duration(d.GameMinutes * float64(time.Minute))
+}
+
 // Team returns the Team's games that have not started by now, or ErrNone when
-// there are none in a division checked within MaxAge. The league can list a
-// Team's game in another division than the Team's own, and can name no division
-// for a Team, so every division's games count. The file is read on every call:
+// there are none or its own division was last checked more than MaxAge ago. The
+// league can list a Team's game in another division, and can name no division
+// for a Team, so every recently checked division's games count. The file is read on every call:
 // calls come only during an outage.
 func (g *Games) Team(ctx context.Context, teamID string, now time.Time) (Team, error) {
 	raw, err := g.Read(ctx)
@@ -87,18 +99,21 @@ func (g *Games) Team(ctx context.Context, teamID string, now time.Time) (Team, e
 	// kept.
 	slices.SortStableFunc(f.Divisions, func(a, b division) int { return b.CheckedAt.Compare(a.CheckedAt) })
 	team := Team{Team: league.Team{ID: teamID}}
-	listed := false
+	own := slices.IndexFunc(f.Divisions, func(d division) bool {
+		return slices.ContainsFunc(d.Teams, func(t listedTeam) bool { return t.ID == teamID })
+	})
+	if own >= 0 {
+		d := f.Divisions[own]
+		if !d.recent(now) {
+			return Team{}, ErrNone
+		}
+		team.Division = league.Division{ID: d.ID, Name: d.Name, Code: d.Code}
+		team.GameLength = d.gameLength()
+		team.CheckedAt = d.CheckedAt
+	}
 	seen := map[string]bool{}
 	for _, d := range f.Divisions {
-		length := time.Duration(d.GameMinutes * float64(time.Minute))
-		if slices.ContainsFunc(d.Teams, func(t listedTeam) bool { return t.ID == teamID }) {
-			listed = true
-			team.Division = league.Division{ID: d.ID, Name: d.Name, Code: d.Code}
-			team.GameLength = length
-		}
-		// A missing time reads as year 1, which is too old. A time still to
-		// come says nothing about the age.
-		if age := now.Sub(d.CheckedAt); age > MaxAge || age < 0 {
+		if !d.recent(now) {
 			continue
 		}
 		for _, game := range d.Games {
@@ -123,12 +138,14 @@ func (g *Games) Team(ctx context.Context, teamID string, now time.Time) (Team, e
 				continue
 			}
 			team.Name = name
-			team.CheckedAt = d.CheckedAt
+			if team.CheckedAt.IsZero() || d.CheckedAt.Before(team.CheckedAt) {
+				team.CheckedAt = d.CheckedAt
+			}
 			if d.Season > 0 {
 				team.Season = strconv.Itoa(d.Season)
 			}
-			if !listed {
-				team.GameLength = length
+			if own < 0 {
+				team.GameLength = d.gameLength()
 			}
 			team.Games = append(team.Games, league.Game{
 				ID: game.ID, Start: start, Field: game.Field,
