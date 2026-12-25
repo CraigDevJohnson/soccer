@@ -114,7 +114,7 @@ SQL
 
 ## The last known games
 
-After it selects a new generation, the worker writes `control/last-known-games.json` from that generation: each division that lists coming games, with its Teams, those games and the time the league last answered for that division. A division that failed keeps its earlier games and its earlier time. A refresh that pauses or fails leaves the file as it was. If an invocation ends before the write, the next one finishes it.
+After it selects a new generation, the worker writes `control/last-known-games.json` from that generation: the coming games, the Teams that play in them, and each Team's own division with the time the league last answered for it. A division that failed keeps its earlier time and games, except a game that another Team's division has listed or dropped since. A refresh that pauses or fails leaves the file as it was. If an invocation ends before the write, the next one finishes it.
 
 The [calendar backend](../../README.md#last-known-games) may read this one object and nothing else in the bucket. The object is limited to 1 MiB, and a full Session is about 0.3 MiB. If it would be larger, the worker keeps the old file, finishes the job and writes an `archive_attention` line with the reason `last_known_games`.
 
