@@ -14,7 +14,13 @@ The [production rollout](https://github.com/CraigDevJohnson/soccer/issues/101) d
 - [Test conditional S3 writes](https://github.com/CraigDevJohnson/soccer/issues/99). A conflicting write or failed readback must leave the previous verified generation available.
 - [Verify the daily request budget](https://github.com/CraigDevJohnson/soccer/issues/100). The [December 2 to 15 refresh on the Mac](../../README.md#what-the-archive-shows) needed at least 140 requests for 14 dates, one catalog and 125 divisions. It stopped at 100 with 40 divisions pending. The [new daily budget](#check-a-daily-refresh) covers this workload with ten attempts to spare.
 
-This decision does not authorize spending, deployment, data transfer, live collection or scheduling. Obtain the approvals below before each live step.
+### Changed on 2026-12-24
+
+For [the-lobby#342](https://github.com/CraigDevJohnson/the-lobby/issues/342), Craig decided that Let's Plan Soccer may show games from the archive while the league is down. The page always gives the date they were last checked and shows none whose division was last checked more than seven days ago. Downloads, calendar links and calendar updates never use them. Generations stay private. The worker will publish a separate small file of Teams, divisions and coming games for the calendar backend to read. This is not built and waits for the daily worker in production ([#114](https://github.com/CraigDevJohnson/soccer/issues/114)).
+
+### What still needs approval
+
+Neither decision authorizes spending, deployment, data transfer, live collection or scheduling. Obtain the approvals below before each live step.
 
 ## Freeze and restore a local generation
 
