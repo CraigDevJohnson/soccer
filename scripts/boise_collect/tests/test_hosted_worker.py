@@ -70,7 +70,7 @@ class Objects:
             raise RuntimeError("lost bundle receipt")
 
 
-class HostedTests(unittest.TestCase):
+class HostedCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -134,6 +134,8 @@ class HostedTests(unittest.TestCase):
         restore_generation(manifest, target / "data")
         return Store(target / "data", ORIGIN)
 
+
+class HostedTests(HostedCase):
     def test_reserve_budget_replay_extension_and_duplicate_occurrence(self):
         self.empty_responses()
         first = {**self.admit, "budget": 1}

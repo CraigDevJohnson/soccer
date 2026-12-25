@@ -1,6 +1,6 @@
 # Move the Boise archive and run its refresh jobs
 
-SQLite remains the sporting record. A generation contains a database, its referenced sanitized evidence, two coverage reports and a manifest. Once deployed, a separate Arm Lambda runs the collector with private S3 storage in `us-west-2`. The calendar Lambda and its role have no archive permissions.
+SQLite remains the sporting record. A generation contains a database, its referenced sanitized evidence, two coverage reports and a manifest. Once deployed, a separate Arm Lambda runs the collector with private S3 storage in `us-west-2`. The calendar Lambda's role can read one file there, the [last known games](#the-last-known-games).
 
 ## Decision on 2026-12-21
 
@@ -16,7 +16,7 @@ The [production rollout](https://github.com/CraigDevJohnson/soccer/issues/101) d
 
 ### Changed on 2026-12-24
 
-For [the-lobby#342](https://github.com/CraigDevJohnson/the-lobby/issues/342), Craig decided that Let's Plan Soccer may show games from the archive while the league is down. The page always gives the date they were last checked and shows none whose division was last checked more than seven days ago. Downloads, calendar links and calendar updates never use them. Generations stay private. The worker will publish a separate small file of Teams, divisions and coming games for the calendar backend to read. This is not built and waits for the daily worker in production ([#114](https://github.com/CraigDevJohnson/soccer/issues/114)).
+For [the-lobby#342](https://github.com/CraigDevJohnson/the-lobby/issues/342), Craig decided that Let's Plan Soccer may show games from the archive while the league is down. The page always gives the date they were last checked and shows none whose division was last checked more than seven days ago. Downloads, calendar links and calendar updates never use them. Generations stay private. After each verified refresh the worker writes a [separate small file](#the-last-known-games) for the calendar backend to read ([#114](https://github.com/CraigDevJohnson/soccer/issues/114)). It is current only while the daily worker runs in production.
 
 ### What still needs approval
 
@@ -111,6 +111,14 @@ WHERE j.job_id = (SELECT id FROM refresh_jobs ORDER BY rowid DESC LIMIT 1)
 ORDER BY j.status, j.key;
 SQL
 ```
+
+## The last known games
+
+After it selects a new generation, the worker writes `control/last-known-games.json` from that generation: each division that lists coming games, with its Teams, those games and the time the league last answered for that division. A division that failed keeps its earlier games and its earlier time. A refresh that pauses or fails leaves the file as it was. If an invocation ends before the write, the next one finishes it.
+
+The [calendar backend](../../README.md#last-known-games) may read this one object and nothing else in the bucket. The object is limited to 1 MiB, and a full Session is about 0.3 MiB. If it would be larger, the worker keeps the old file, finishes the job and writes an `archive_attention` line with the reason `last_known_games`.
+
+The first file appears after the first refresh by a worker image that has this code. An import does not write one.
 
 ## Verify the independent production copy
 
