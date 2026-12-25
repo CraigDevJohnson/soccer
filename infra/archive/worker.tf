@@ -57,7 +57,7 @@ resource "aws_lambda_function" "worker" {
   image_uri                      = "${aws_ecr_repository.worker.repository_url}@${var.image_digest}"
   role                           = aws_iam_role.worker[0].arn
   architectures                  = [var.architecture]
-  memory_size                    = 4096 # the need grows with the archive (docs/operations/archive-migration.md)
+  memory_size                    = 3008 # the most AWS allows this account; the need grows with the archive (docs/operations/archive-migration.md)
   timeout                        = 900
   reserved_concurrent_executions = 1
   ephemeral_storage { size = 2048 }
