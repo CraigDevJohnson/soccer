@@ -222,6 +222,8 @@ Lambda stays well inside the free tier at this use. The league check adds about 
 
 ## Usage
 
+The Lobby counts how often each calendar option of Let's Plan Soccer is used, and keeps the totals for about 15 months (CraigDevJohnson/the-lobby#344). Read them there with `task soccer:usage`: see [Which calendar options people use](https://github.com/CraigDevJohnson/the-lobby/blob/main/docs/pipeline.md#which-calendar-options-people-use). The Lobby's counts leave out the daily updates, which this backend's log cannot tell from a person's request. The queries below remain for this backend's own routes, its 503 share and the 30 days its log keeps.
+
 Once a month, open CloudWatch Logs Insights in `us-west-2` with `logs:StartQuery` and `logs:GetQueryResults` permissions. Choose Logs Insights QL and `/aws/lambda/soccer-prod-server`. Set the time picker to UTC and use the same fixed 30-day range for all three queries. To check dev, use `/aws/lambda/soccer-dev-server` and the test window.
 
 ### Requests by route and status
