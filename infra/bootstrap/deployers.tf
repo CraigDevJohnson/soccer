@@ -43,9 +43,11 @@ locals {
 
 # ---------------------------------------------------------------------------
 # The most a soccer function's role may ever do, whatever its own policy
-# says: write its own log group. One per deployment, so a dev role can never
-# be given a policy that reaches production's logs, and the deploy role can
-# only change a role that carries its deployment's boundary.
+# says: write its own log group and read its own archive's last known games.
+# One per deployment, so a dev role can never be given a policy that reaches
+# production's logs or games, and the deploy role can only change a role that
+# carries its deployment's boundary. The description stays as it was made: AWS
+# cannot change one, so a new text would replace the policy.
 
 resource "aws_iam_policy" "server_boundary" {
   for_each = local.deployments
@@ -60,6 +62,11 @@ resource "aws_iam_policy" "server_boundary" {
       Effect   = "Allow"
       Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
       Resource = ["${each.value.log_groups}:*"]
+      }, {
+      Sid      = "LastKnownGamesOnly"
+      Effect   = "Allow"
+      Action   = ["s3:GetObject"]
+      Resource = ["arn:aws:s3:::soccer-archive-${each.key}-${var.account_id}/control/last-known-games.json"]
     }]
   })
 }

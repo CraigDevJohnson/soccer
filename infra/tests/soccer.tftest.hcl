@@ -94,16 +94,18 @@ run "the_league_check_runs_on_a_schedule" {
   }
 }
 
-run "the_role_may_only_write_its_own_logs" {
+run "the_role_may_only_write_its_own_logs_and_read_the_last_known_games" {
   command = plan
 
   assert {
     condition = (
-      length(jsondecode(aws_iam_role_policy.server.policy).Statement) == 1 &&
+      length(jsondecode(aws_iam_role_policy.server.policy).Statement) == 2 &&
       toset(jsondecode(aws_iam_role_policy.server.policy).Statement[0].Action) == toset(["logs:CreateLogStream", "logs:PutLogEvents"]) &&
-      jsondecode(aws_iam_role_policy.server.policy).Statement[0].Resource == ["arn:aws:logs:us-west-2:111122223333:log-group:/aws/lambda/soccer-dev-server:*"]
+      jsondecode(aws_iam_role_policy.server.policy).Statement[0].Resource == ["arn:aws:logs:us-west-2:111122223333:log-group:/aws/lambda/soccer-dev-server:*"] &&
+      jsondecode(aws_iam_role_policy.server.policy).Statement[1].Action == ["s3:GetObject"] &&
+      jsondecode(aws_iam_role_policy.server.policy).Statement[1].Resource == ["arn:aws:s3:::soccer-archive-dev-111122223333/control/last-known-games.json"]
     )
-    error_message = "The function's policy must allow exactly its own log streams and nothing else (aws-design.md G7)."
+    error_message = "The function's policy must allow exactly its own log streams, that one archive file and nothing else (aws-design.md G7)."
   }
   assert {
     condition     = jsondecode(aws_iam_role.server.assume_role_policy).Statement[0].Principal.Service == "lambda.amazonaws.com"
@@ -119,7 +121,7 @@ run "the_code_gets_its_settings" {
   command = plan
 
   assert {
-    condition     = aws_lambda_function.server.environment[0].variables == tomap({ LINK_BASE_URL = "https://site.example.com/soccer/link/" })
+    condition     = aws_lambda_function.server.environment[0].variables == tomap({ LINK_BASE_URL = "https://site.example.com/soccer/link/", LAST_KNOWN_BUCKET = "soccer-archive-dev-111122223333" })
     error_message = "LINK_BASE_URL is set, and the league settings are left to the code's defaults when unset."
   }
   assert {
@@ -138,6 +140,7 @@ run "league_settings_are_passed_when_set" {
 
   assert {
     condition = aws_lambda_function.server.environment[0].variables == tomap({
+      LAST_KNOWN_BUCKET  = "soccer-archive-dev-111122223333"
       LINK_BASE_URL      = "https://site.example.com/soccer/link/"
       LEAGUE_BASE_URL    = "https://league.example.com"
       LEAGUE_FACILITY_ID = "7"

@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 import time
 
+from . import last_known
 from .collector import BOISE, ORIGIN, collect, read_origin
 from .hosted_storage import Conflict, Generations, S3Objects
 from .http_client import HTTPClient
@@ -256,12 +257,29 @@ def close_gaps(store, job, now, *, retire=False):
     return store.finish_refresh(job, now)
 
 
-def finish_publication(checkpoint, pointer, etag):
+def publish_last_known(checkpoint, dataset):
     state = checkpoint.value
+    with closing(Store(dataset, read_origin(dataset))) as store:
+        value = last_known.document(store.conn, state["generation"], state["completed_at"])
+    try:
+        last_known.publish(checkpoint.objects, value)
+    except ValueError as error:
+        # Too large to write. The archive matters more than this copy of it, so
+        # the job still completes and the previous file ages out by itself.
+        print(json.dumps({"event": "archive_attention", "reason": "last_known_games", "error": str(error)}),
+              flush=True)
+
+
+def finish_publication(checkpoint, generations, pointer, etag, remaining, dataset=None):
+    state = checkpoint.value
+    if dataset is None and remaining() < PUBLISH_RESERVE:
+        return checkpoint.status()
     if pointer["generation"] != state["generation"]:
         if pointer["generation"] != state["base"] or etag != state["base_etag"]:
             raise Conflict("active generation changed during collection")
         checkpoint.objects.write(ACTIVE, {"generation": state["generation"]}, etag)
+    # An interrupted invocation left no local copy, so read the published one.
+    publish_last_known(checkpoint, dataset or generations.restore(state["generation"]).dataset)
     checkpoint.save(status="completed_with_gaps" if state["gaps"] else "completed")
     return checkpoint.status()
 
@@ -282,7 +300,7 @@ def publish_job(checkpoint, generations, pointer, etag, remaining):
             raise ValueError("replayed job summary differs from its durable checkpoint")
     generation = generations.publish(dataset, state["completed_at"])
     checkpoint.save(status="publishing", generation=generation, gaps=summary["skipped"])
-    return finish_publication(checkpoint, pointer, etag)
+    return finish_publication(checkpoint, generations, pointer, etag, remaining, dataset)
 
 
 def same_scope(state, request):
@@ -406,7 +424,7 @@ def run(event, objects, generations, client, remaining, clock=time.time, sleep=t
 def advance_job(checkpoint, generations, client, remaining, clock, sleep, operation, request, pointer, etag, restored):
     state = checkpoint.value
     if state["status"] == "publishing":
-        return finish_publication(checkpoint, pointer, etag)
+        return finish_publication(checkpoint, generations, pointer, etag, remaining)
     if pointer["generation"] != state["base"] or etag != state["base_etag"]:
         raise Conflict("active archive changed; reconcile the pending job before continuing")
     if state["status"] == "finalizing":

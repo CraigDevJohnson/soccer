@@ -13,6 +13,10 @@ request is written to the log, one JSON line each, before it is answered.
 Paths under /__standin/ change what the stand-in answers. They are not league
 routes and are not logged.
 
+It also stands in for S3 and the one archive file the backend may read there,
+the games the archive worker last saw. The file is missing until
+`verify league archive DAYS` says how many days ago it was checked.
+
 `verify launch` starts it. Started by hand, it serves on a free loopback port
 until it is stopped, and writes that port to the port file. Keep its three
 files outside the checkout; SKILL.md has the whole command line:
@@ -37,6 +41,7 @@ from zoneinfo import ZoneInfo
 
 MOUNTAIN = "America/Denver"
 CONTROL = "/__standin/"
+ARCHIVE = "/soccer-archive-verify/control/last-known-games.json"
 UNKNOWN_ROUTE = {"status": 404, "error": "Not Found"}
 
 
@@ -80,6 +85,7 @@ class League:
         self.lock = threading.Lock()
         self.overrides = {}
         self.posted = set()
+        self.archive_days = None
         self.requests = 0
         self.log = open(log_path, "a", encoding="utf-8")
 
@@ -235,6 +241,42 @@ class League:
             return 200, self.division_answer(division)
         return 404, UNKNOWN_ROUTE
 
+    def archive_answer(self):
+        """S3's answer for the archive worker's file (scripts/boise_collect/last_known.py)."""
+        with self.lock:
+            days = self.archive_days
+        if days is None:
+            return 403, {"error": "AccessDenied"}
+        checked = datetime.now(timezone.utc) - timedelta(days=days)
+        divisions = []
+        for division in self.seed["divisions"]:
+            games = []
+            for game in self.seed["games"]:
+                start = self.start_of(game)
+                home, away = self.teams[game["home"]], self.teams[game["away"]]
+                if game.get("withheld") or start is None or start < checked:
+                    continue
+                if division["id"] not in (home["division"], away["division"]):
+                    continue
+                games.append({
+                    "id": str(game["id"]), "start": start.strftime("%Y-%m-%dT%H:%M:%S"), "field": str(game["field"]),
+                    "home_id": str(home["id"]), "home": home["name"],
+                    "away_id": str(away["id"]), "away": away["name"],
+                })
+            playing = {game[side] for game in games for side in ("home_id", "away_id")}
+            if games:
+                divisions.append({
+                    "id": str(division["id"]), "name": division["name"], "code": division["code"],
+                    "season": division["season"], "game_minutes": division["game_length"],
+                    "checked_at": checked.isoformat(timespec="seconds"),
+                    "teams": [
+                        {"id": str(t["id"]), "name": t["name"]} for t in self.seed["teams"]
+                        if t["division"] == division["id"] and str(t["id"]) in playing
+                    ],
+                    "games": games,
+                })
+        return 200, {"version": 1, "generation": "0" * 64, "divisions": divisions}
+
     def record(self, method, path, query, status, headers):
         line = {
             "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
@@ -261,6 +303,7 @@ class League:
             "forgotten": paths("forget"),
             "throttled": paths("throttle"),
             "posted": sorted(self.posted),
+            "archive": [] if self.archive_days is None else ["%d days ago" % self.archive_days],
             "requests": self.requests,
         }
 
@@ -285,6 +328,11 @@ class League:
                 self.overrides.clear()
                 if action == "reset":
                     self.posted.clear()
+                    self.archive_days = None
+            elif action == "archive":
+                if not re.fullmatch(r"[0-9]{1,3}", one("days")):
+                    return 400, {"error": "days must be a whole number"}
+                self.archive_days = int(one("days"))
             elif action == "post":
                 game = one("game")
                 if game not in self.withheld:
@@ -365,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.read(length)
         if parts.path.startswith(CONTROL):
             status, body = self.league.control(self.command, parts.path, query)
+        elif parts.path == ARCHIVE:
+            status, body = self.league.archive_answer()
         else:
             status, body = self.league.answer(self.command, parts.path, query)
             self.league.record(self.command, parts.path, parts.query, status, self.headers)
