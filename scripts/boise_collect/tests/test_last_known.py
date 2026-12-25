@@ -115,14 +115,20 @@ class LastKnownTests(HostedCase):
                 self.setUp()
                 both = lambda *games: [division(*games), division(*games, ident=101)]
                 self.refresh_two(*both(between(2, COMING), between(4, LATER)))
-                self.assertEqual(self.games(), ["2", "4", "2", "4"])
+                self.assertEqual(sorted(self.games()), ["2", "4"])
                 self.advance(86400)
                 answers = both(between(3, LATER), between(4, LATER))
                 answers[int(failed) - 100] = Response(404, b"")
                 self.refresh_two(*answers, through="2010-09-27")
                 games = {ident: [g["id"] for g in d["games"]] for ident, d in self.blocks().items()}
-                self.assertEqual(games.pop(failed), ["4"])
+                self.assertEqual(games.pop(failed), [])
                 self.assertEqual(list(games.values()), [["3", "4"]])
+
+    def test_a_game_moved_to_a_day_that_has_passed_goes_from_the_older_list(self):
+        self.refresh_two(division(between(2, COMING)), division(between(2, COMING), ident=101))
+        self.advance(86400)
+        self.refresh_two(division(between(2, PLAYED)), Response(404, b""), through="2010-09-27")
+        self.assertEqual(self.games(), [])
 
     def test_teams_that_change_division_keep_their_games(self):
         # Their old division, checked last, no longer lists the game.
