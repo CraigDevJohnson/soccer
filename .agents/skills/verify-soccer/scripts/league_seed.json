@@ -4,11 +4,13 @@
     "day counts days from the day the stand-in starts, in Mountain time; time is the Boise wall-clock time.",
     "A game with no time is one the league has not scheduled. A withheld game is listed only after `verify league post <game id>`.",
     "The Teams are in no order, as the league lists them: what the backend sorts must come out sorted.",
+    "A division that has ended is of a Session before: the league answers for its Teams by Team ID and does not list them.",
     "features/README.md lists what each Team is for. Change both together."
   ],
   "facility_id": 4,
   "probe_team": 123456,
   "divisions": [
+    {"id": 100046, "name": "Coed Over 30 B Sun", "code": "CO30BSun", "season": 172, "game_length": 45, "num_games": 8, "est_start": "1926-07-05", "est_end": "1926-08-30", "ended": true},
     {"id": 110046, "name": "Coed Over 30 B Sun", "code": "CO30BSun", "season": 173, "game_length": 45, "num_games": 8, "est_start": "1926-09-20", "est_end": "1926-11-15"},
     {"id": 110047, "name": "Mens Open Tues", "code": "MOTues", "season": 173, "game_length": 45, "num_games": 2, "est_start": "1926-11-10", "est_end": "1926-11-17"},
     {"id": 120001, "name": "Mens Open Tues", "code": "MOTues", "season": 173, "game_length": 45, "num_games": 8, "est_start": "1926-09-22", "est_end": "1926-11-17", "facility": 7},
@@ -30,9 +32,20 @@
     {"id": 555666, "name": "VISITORS", "division": 120001, "coach": 90000009, "facility": 7},
     {"id": 311221, "name": "BANDITS", "division": 210046, "coach": 90000004},
     {"id": 311222, "name": "BANDITS", "division": 210047, "coach": 90000003},
-    {"id": 335791, "name": "HERONS", "division": 210047, "coach": 90000010}
+    {"id": 335791, "name": "HERONS", "division": 210047, "coach": 90000010},
+    {"id": 100001, "name": "KICKERS", "division": 100046, "coach": 90000002},
+    {"id": 100002, "name": "QUITTERS", "division": 100046, "coach": 90000008},
+    {"id": 100003, "name": "HERONS", "division": 100046, "coach": 90000006},
+    {"id": 100004, "name": "HERONS", "division": 100046, "coach": 90000010},
+    {"id": 100005, "name": "BANDITS", "division": 100046, "coach": 90000004},
+    {"id": 100006, "name": "JETS", "division": 100046, "coach": 90000017},
+    {"id": 100007, "name": "ROVERS", "division": 100046, "coach": 90000007}
   ],
   "games": [
+    {"id": 9000001, "day": -70, "time": "18:30", "field": 1, "home": 100001, "away": 100002},
+    {"id": 9000002, "day": -70, "time": "19:15", "field": 1, "home": 100003, "away": 100005},
+    {"id": 9000003, "day": -63, "time": "18:30", "field": 1, "home": 100004, "away": 100006},
+    {"id": 9000004, "day": -63, "time": "19:15", "field": 1, "home": 100007, "away": 100001},
     {"id": 9100001, "day": -14, "time": "19:15", "field": 3, "home": 123456, "away": 654321},
     {"id": 9100002, "day": -7, "time": "20:00", "field": 1, "home": 111222, "away": 123456, "result": "5 - 3"},
     {"id": 9100003, "day": 7, "time": "19:15", "field": 3, "home": 654321, "away": 123456},

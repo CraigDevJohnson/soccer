@@ -13,7 +13,7 @@ This directory is the maintained source for verifying what the Let's Plan Soccer
 
 ### The seeded league
 
-Every Team, division, game and coach id is invented (`scripts/league_seed.json`). The Facility is Boise, `4`. Session 173 is the current Session and 174 the next.
+Every Team, division, game and coach id is invented (`scripts/league_seed.json`). The Facility is Boise, `4`. Session 173 is the current Session and 174 the next. Session 172 has ended: the league still answers for its Teams by Team ID, but no longer lists them.
 
 | Team ID | Team | Session | Division | What it is for |
 |---|---|---|---|---|
@@ -31,10 +31,15 @@ Every Team, division, game and coach id is invented (`scripts/league_seed.json`)
 | `311222` | BANDITS | 174 | Mens Open Tues, `210047` | Same coach as `111222` |
 | `335790` | NIGHT OWLS | 174 | Mens Open Tues, `210047` | The coach of OWLS under a new name (`similar`) |
 | `335791` | HERONS | 174 | Mens Open Tues, `210047` | The name of `135791`, another coach; no games yet |
+| `100001` to `100007` | KICKERS, QUITTERS, HERONS, HERONS, BANDITS, JETS, ROVERS | 172 | Coed Over 30 B Sun, `100046` | The Session before of `654321`, `444555`, `135791`, `335791`, `311221`, `223398` and `223399`, so that a Member link can hold 20 Team IDs |
 | `999999` | none | | | A Team ID the league does not know |
 
 | Game ID | Day, counted from the launch | Boise time | Field | Home vs Away |
 |---|---|---|---|---|
+| `9000001` | 70 days before | 18:30 | 1 | KICKERS (`100001`) vs QUITTERS (`100002`) |
+| `9000002` | 70 days before | 19:15 | 1 | HERONS (`100003`) vs BANDITS (`100005`) |
+| `9000003` | 63 days before | 18:30 | 1 | HERONS (`100004`) vs JETS (`100006`) |
+| `9000004` | 63 days before | 19:15 | 1 | ROVERS (`100007`) vs KICKERS (`100001`) |
 | `9100001` | 14 days before | 19:15 | 3 | ROVERS vs KICKERS |
 | `9100002` | 7 days before | 20:00 | 1 | BANDITS vs ROVERS, final score `5 - 3` |
 | `9100003` | 7 days after | 19:15 | 3 | KICKERS vs ROVERS |

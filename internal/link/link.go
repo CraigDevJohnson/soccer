@@ -36,7 +36,7 @@ func Encode(sel schedule.Selection) (string, error) {
 	if err := check(sel.Excluded, sel.Included); err != nil {
 		return "", err
 	}
-	ids, err := schedule.NormalizeTeamIDs(sel.TeamIDs)
+	ids, err := schedule.NormalizeTeamIDs(sel.TeamIDs, schedule.MaxTeams)
 	if err != nil {
 		return "", err
 	}
@@ -67,7 +67,7 @@ func Decode(token string) (schedule.Selection, error) {
 	if err := json.Unmarshal(b, &p); err != nil || p.V != version || p.S <= 0 {
 		return schedule.Selection{}, ErrInvalid
 	}
-	ids, err := schedule.NormalizeTeamIDs(p.T)
+	ids, err := schedule.NormalizeTeamIDs(p.T, schedule.MaxTeams)
 	if err != nil {
 		return schedule.Selection{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}

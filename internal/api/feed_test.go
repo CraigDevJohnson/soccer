@@ -220,13 +220,12 @@ func TestFeedNoticeForAMember(t *testing.T) {
 func TestFeedRefusesBadBodies(t *testing.T) {
 	h, _ := newServer(t, fakeTeams{}, fakeDirectory{})
 	for body, code := range map[string]string{
-		`not json`:                                        "bad_request",
-		`{"teams":[["111111"]],"extra":1}`:                "bad_request",
-		`{"teams":[["111111"]]} {"teams":[]}`:             "bad_request",
-		`{"teams":[[]]}`:                                  "invalid_team_id",
-		`{"teams":[["111111","222222","444444"]]}`:        "invalid_team_id",
-		`{"teams":[["12"]]}`:                              "invalid_team_id",
-		`{"teams":[["1"],["2"],["3"],["4"],["5"],["6"]]}`: "invalid_team_id",
+		`not json`:                                 "bad_request",
+		`{"teams":[["111111"]],"extra":1}`:         "bad_request",
+		`{"teams":[["111111"]]} {"teams":[]}`:      "bad_request",
+		`{"teams":[[]]}`:                           "invalid_team_id",
+		`{"teams":[["111111","222222","444444"]]}`: "invalid_team_id",
+		`{"teams":[["12"]]}`:                       "invalid_team_id",
 	} {
 		if rec := do(t, h, "POST", "/feeds", body); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), code) {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)

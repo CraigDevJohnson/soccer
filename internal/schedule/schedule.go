@@ -19,8 +19,13 @@ import (
 // GameLength is the fallback when the division gives no game length.
 const GameLength = 45 * time.Minute
 
-// MaxTeams caps how many Teams one calendar combines.
+// MaxTeams caps how many Teams a person picks, for a schedule or a Session
+// link.
 const MaxTeams = 10
+
+// MaxMemberTeams caps how many Teams one calendar combines: a Member's ten
+// Remembered teams, each with the Session before.
+const MaxMemberTeams = 20
 
 // ErrNoTeams means no Team could be read at all.
 var ErrNoTeams = errors.New("no team could be read")
@@ -168,8 +173,9 @@ func (s Schedule) TeamIDs() []string {
 	return ids
 }
 
-// NormalizeTeamIDs validates and de-duplicates Team IDs, keeping their order.
-func NormalizeTeamIDs(raw []string) ([]string, error) {
+// NormalizeTeamIDs validates and de-duplicates Team IDs, keeping their order,
+// and refuses more than limit of them.
+func NormalizeTeamIDs(raw []string, limit int) ([]string, error) {
 	var ids, bad []string
 	for _, r := range raw {
 		id, err := league.ValidTeamID(r)
@@ -187,8 +193,8 @@ func NormalizeTeamIDs(raw []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, &InvalidError{Reasons: []string{"at least one team ID is needed"}}
 	}
-	if len(ids) > MaxTeams {
-		return nil, &InvalidError{Reasons: []string{fmt.Sprintf("at most %d teams can be combined", MaxTeams)}}
+	if len(ids) > limit {
+		return nil, &InvalidError{Reasons: []string{fmt.Sprintf("at most %d teams can be combined", limit)}}
 	}
 	return ids, nil
 }
@@ -199,7 +205,7 @@ func NormalizeTeamIDs(raw []string) ([]string, error) {
 // ErrNoTeams if every Team ID was simply unknown. Games starting at or after
 // now are Remaining.
 func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.Time) (Schedule, error) {
-	ids, err := NormalizeTeamIDs(teamIDs)
+	ids, err := NormalizeTeamIDs(teamIDs, MaxMemberTeams)
 	if err != nil {
 		return Schedule{}, err
 	}

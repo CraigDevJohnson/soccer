@@ -102,7 +102,7 @@ func TestCombineNothingRead(t *testing.T) {
 func TestNormalizeTeamIDs(t *testing.T) {
 	var invalid *InvalidError
 	for _, in := range [][]string{nil, {"12"}, {"111111", "abc"}} {
-		if _, err := NormalizeTeamIDs(in); !errors.As(err, &invalid) {
+		if _, err := NormalizeTeamIDs(in, MaxTeams); !errors.As(err, &invalid) {
 			t.Errorf("%v: err = %v", in, err)
 		}
 	}
@@ -110,7 +110,7 @@ func TestNormalizeTeamIDs(t *testing.T) {
 	for i := range many {
 		many[i] = strconv.Itoa(100000 + i)
 	}
-	if _, err := NormalizeTeamIDs(many); !errors.As(err, &invalid) {
+	if _, err := NormalizeTeamIDs(many, MaxTeams); !errors.As(err, &invalid) {
 		t.Errorf("%d teams accepted", len(many))
 	}
 }

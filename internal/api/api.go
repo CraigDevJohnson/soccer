@@ -257,7 +257,12 @@ func (h *Handler) nextSession(w http.ResponseWriter, r *http.Request) {
 
 // GET /schedule?team=123456&team=654321: several Teams combined.
 func (h *Handler) schedule(w http.ResponseWriter, r *http.Request) {
-	s, err := schedule.Combine(r.Context(), h.Teams, r.URL.Query()["team"], h.now())
+	ids, err := schedule.NormalizeTeamIDs(r.URL.Query()["team"], schedule.MaxTeams)
+	if err != nil {
+		h.scheduleError(w, err)
+		return
+	}
+	s, err := schedule.Combine(r.Context(), h.Teams, ids, h.now())
 	if err != nil {
 		h.scheduleError(w, err)
 		return
@@ -322,7 +327,9 @@ func (h *Handler) readChoice(w http.ResponseWriter, r *http.Request) (schedule.S
 	}, true
 }
 
-// POST /calendar: the chosen games as a file to download.
+// POST /calendar: the chosen games as a file to download. Like POST /events
+// it takes schedule.MaxMemberTeams, because the site's daily update asks for
+// every Team ID of a Member.
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	sel, ok := h.readChoice(w, r)
 	if !ok {
@@ -371,9 +378,16 @@ func (h *Handler) createLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Counted before the Teams are read: Team IDs the league does not know
+	// are left out of the link, and could bring a longer list under the cap.
+	ids, err := schedule.NormalizeTeamIDs(sel.TeamIDs, schedule.MaxTeams)
+	if err != nil {
+		h.scheduleError(w, err)
+		return
+	}
 	// A Team the league failed to answer for would be dropped from the link
 	// for good, so the link waits until the league answers for every Team.
-	s, ok := h.wholeSchedule(w, r, h.Teams, sel.TeamIDs)
+	s, ok := h.wholeSchedule(w, r, h.Teams, ids)
 	if !ok {
 		return
 	}
