@@ -2,6 +2,8 @@
 
 The collector runs on demand on this Mac. Its launcher, versioned source, SQLite database and sanitized evidence live outside Git worktrees. Installation does not contact LPS or create a schedule.
 
+**Frozen since 2026-12-24.** The Mac no longer collects, because the archive is moving to AWS. The launcher is not executable and the dataset is read-only, so the commands under [Run an explicit bounded collection](#run-an-explicit-bounded-collection) fail before any request. The explorer and the export, verify and restore commands still work. [The migration runbook](archive-migration.md#freeze-and-restore-a-local-generation) says how to undo the freeze and when.
+
 ## Install a verified release
 
 Install Python 3.11 or newer, Git and Task. Run these commands from the soccer repository.
