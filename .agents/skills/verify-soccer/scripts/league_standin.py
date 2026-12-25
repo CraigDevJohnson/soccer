@@ -226,7 +226,11 @@ class League:
             name = (query.get("name") or [""])[0]
             # Not filtered by facility_id: the one Team at another Facility is
             # in every list, so the backend's own filter is what leaves it out.
-            return 200, [self.list_row(t) for t in self.seed["teams"] if name_matches(name, t["name"])]
+            # The league does not list the Teams of a Session that has ended.
+            return 200, [
+                self.list_row(t) for t in self.seed["teams"]
+                if not self.divisions[t["division"]].get("ended") and name_matches(name, t["name"])
+            ]
         match = re.fullmatch(r"/teams/([0-9]+)", path)
         if match:
             team = self.teams.get(int(match.group(1)))
