@@ -32,6 +32,8 @@ type Handler struct {
 	// bounds upstream reads. A cache can still return fresh entries after
 	// it expires. With nil, games last 45 minutes and links have no notices.
 	Divisions league.DivisionSeasons
+	// League says whether the league's schedule service is answering.
+	League LeagueStatus
 	// Next finds the Team that carries a Team on into the next Session.
 	Next NextFinder
 	// LinkBaseURL, when set, is the public address Session link tokens are
@@ -41,6 +43,17 @@ type Handler struct {
 	Log         *slog.Logger
 	Now         func() time.Time
 }
+
+// LeagueStatus reports whether the league is answering, as league.Client
+// does.
+type LeagueStatus interface {
+	Answering(ctx context.Context) (bool, error)
+}
+
+// requestDeadline is shorter than the 7 seconds the site waits, so that when
+// the league hangs the site still gets this backend's league_unavailable and
+// does not take the backend itself to be down.
+const requestDeadline = 6 * time.Second
 
 // NextFinder finds a Team's next Session, as next.Resolver does, reading the
 // Team itself from src.
@@ -53,7 +66,7 @@ func (h *Handler) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(requestLogger(h.Log))
 	r.Use(h.recoverer)
-	r.Use(deadline(8 * time.Second))
+	r.Use(deadline(requestDeadline))
 	r.Use(middleware.GetHead)
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -64,6 +77,7 @@ func (h *Handler) Router() http.Handler {
 	})
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	r.Get("/league", h.leagueStatus)
 	r.Get("/teams", h.searchTeams)
 	r.Get("/teams/{teamID}", h.team)
 	r.Get("/teams/{teamID}/next", h.nextSession)
@@ -83,6 +97,18 @@ func (h *Handler) now() time.Time {
 		return h.Now()
 	}
 	return time.Now()
+}
+
+// GET /league: whether the league is answering, for the page to warn before
+// anyone looks a Team up. An outage is this route's answer and not a failed
+// lookup, so it writes no league_unavailable line.
+func (h *Handler) leagueStatus(w http.ResponseWriter, r *http.Request) {
+	answering, err := h.League.Answering(r.Context())
+	if err != nil {
+		h.leagueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"answering": answering})
 }
 
 // GET /teams?q=rovers

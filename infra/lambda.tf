@@ -63,7 +63,7 @@ resource "aws_lambda_function" "server" {
   architectures    = ["arm64"]
 
   memory_size = 256
-  # The Lobby's soccer client waits 7 seconds. The router sets an 8-second
+  # The Lobby's soccer client waits 7 seconds. The router sets a 6-second
   # request deadline. Lambda limits the whole invocation to 10 seconds.
   timeout = 10
 

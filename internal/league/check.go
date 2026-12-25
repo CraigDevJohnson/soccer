@@ -11,8 +11,9 @@ const (
 	// checkPrefix is the only search a check sends. It is fixed, as TeamList
 	// requires, and one letter lists a few Teams where "%" lists them all.
 	checkPrefix = "B"
-	// checkBudget covers both requests of a check. It matches the router's
-	// request deadline and leaves room inside Lambda's 10 seconds.
+	// checkBudget covers both requests of a scheduled check. No one waits for
+	// it, so it can be longer than the router's request deadline. It leaves
+	// room inside Lambda's 10 seconds.
 	checkBudget = 8 * time.Second
 )
 
@@ -22,13 +23,17 @@ const (
 func (c *Client) Check(ctx context.Context) error {
 	rows, err := c.searchTeams(ctx, checkPrefix)
 	if err != nil {
+		c.note(err)
 		return err
 	}
 	teams, unreadable := c.keep(rows)
 	if len(teams) == 0 {
 		if unreadable > 0 {
-			return fmt.Errorf("%w: team list %q: no row has an ID and a name", ErrUnavailable, checkPrefix)
+			err := fmt.Errorf("%w: team list %q: no row has an ID and a name", ErrUnavailable, checkPrefix)
+			c.note(err)
+			return err
 		}
+		c.note(nil)
 		return nil
 	}
 	_, err = c.Team(ctx, teams[0].ID)

@@ -34,6 +34,7 @@ Downloads, Session links, Member links and Google event bodies use the same word
 | `GET /links/{token}` (or `{token}.ics`) | What a calendar app fetches: the chosen games, read afresh from the league, and a notice once a Team's Session is over. `HEAD` works too |
 | `POST /feeds` | The calendar behind a Member link, and its Remembered teams moved on to their next Session: `{calendar, teams}` (see Member links) |
 | `POST /events` | The chosen games as Google Calendar event bodies, for the site to write into a Member's Google calendar: `{events}` (see Google Calendar events) |
+| `GET /league` | Whether the league's schedule service is answering: `{answering}` (see [Is the league answering?](#is-the-league-answering)) |
 | `GET /healthz` | 204 |
 
 Only `GET /teams/{teamID}` includes a game's `result`. For the ROVERS game above, it returns `{"for":3,"against":5,"outcome":"lost"}`. The two integers count goals by the requested Team and its opponent. The outcome is `won`, `lost` or `drew`. The field is absent if the game is still `remaining`, the league gives no numeric score or the Team's side is unclear. `GET /schedule` omits it even for one Team.
@@ -70,11 +71,19 @@ Each check writes one line, `league_check`, with `result` set to `ok` or `failed
 
 `soccer league-check` runs one check on a computer and exits 0 when it passes and 1 when it fails. It asks the real league unless `LEAGUE_BASE_URL` says otherwise.
 
+## Is the league answering?
+
+`GET /league` answers `{"answering": true}` or `{"answering": false}`, so the site can warn before anyone looks a Team up. It reports what the running instance last heard from the league, from a Team or Team list someone asked for or from the scheduled check. "No such Team" counts as an answer.
+
+An answer counts for 20 minutes, longer than the 15 between checks. A failure counts for one minute. After that, the next `GET /league` runs one check itself, at most two requests to the league, and requests that arrive meanwhile share it. So each instance asks for this at most once a minute while the league fails, and not at all while the schedule reaches it. During a `Retry-After` pause it answers `false` without asking.
+
+An outage is this route's answer and not a request someone lost. So it writes neither a `league_unavailable` nor a `league_check` line, and the league alarm does not see it.
+
 ## Name search and division browsing
 
 The league lists every Team at Boise in the current Session and the next at `GET /teams/search_teams?name=%25&facility_id=4`, with no league account: the name is a prefix match and `%` is its wildcard, so the one request lists them all. Ended Sessions are not listed, so a search or a division finds the Teams of this Session and the next, and each Team and division carries its Session (`season`). The Directory keeps that list in memory for an hour and searches it there: a name matches on any part of it, ignoring case, a Team ID matches whole, and a search answers at most 50 Teams, by name and then Session. Divisions are listed by Session, then name. Teams that dropped out, and any the league places at another Facility, are left out. Nothing a person types is sent to the league, whose search treats `%`, `_` and `[ ]` as wildcards. If the wildcard ever stops working and the list comes back empty, the Directory reads it as 36 searches by first letter or digit instead. Craig chose this on 2026-10-13, replacing the scan of the coming week's day schedules chosen on 2026-10-10, which missed every Team without a game that week.
 
-With no list on hand, the Directory can use the full eight-second request deadline. If that lookup fails, the backend returns 503 `league_unavailable`. The site waits seven seconds for an answer, so once the Directory has a list, it gives each refresh at most three seconds. An earlier request deadline still applies.
+A request ends after six seconds and the site waits seven, so when the league hangs the site gets this backend's 503 `league_unavailable` and does not take the backend itself to be down. With no list on hand, the Directory can use all six seconds. Once the Directory has a list, it gives each refresh at most three seconds. An earlier request deadline still applies.
 
 If a refresh times out or the league returns an error, the Directory serves the last list and logs `directory_stale` once. For one minute after the failure, lookups use that list immediately. The next lookup after that minute tries again. Newly registered Teams can stay out of search results until a refresh succeeds.
 
