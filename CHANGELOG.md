@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-25
+
+- The production Boise archive inputs no longer name the temporary staging access. The final generation was uploaded on 2026-12-24, then imported, verified and checked against its recovery copy on 2026-12-25, and the runbook records the result. This merge deploys nothing. Craig approves the role's removal plan separately.
+
 ## 2026-12-24
 
 - The production Boise archive inputs now name temporary staging access for the final generation. The runbook records Craig's approval of that one-time upload, the freeze of the Mac collector and the final export. This merge deploys nothing. The role's plan, which Craig approved, runs separately.

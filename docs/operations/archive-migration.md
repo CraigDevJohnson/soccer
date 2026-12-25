@@ -63,11 +63,11 @@ Each upload from the Mac is a manual data write. The AWS foundation's rule G3 al
 | Environment | Approved | Generation | Created once and read back | Temporary access |
 |---|---|---|---|---|
 | dev | 2026-12-24 | `22f8760ee3236d33e0b8c7d5bce748e2d125a13c57906b947cf65ffb2d3c8d7f` | `archive.tar.gz` and `manifest.json` under `staging/<generation>/` in `soccer-archive-dev-793680745829` | `soccer-archive-dev-stage`, which only Craig's workloads administrator session could assume. The archive inputs stopped naming it on 2026-12-24, after the import was verified. A reviewed role change removes it. |
-| prod | 2026-12-24 | `22f8760ee3236d33e0b8c7d5bce748e2d125a13c57906b947cf65ffb2d3c8d7f` | `archive.tar.gz` and `manifest.json` under `staging/<generation>/` in `soccer-archive-prod-793680745829` | `soccer-archive-prod-stage`, which only Craig's workloads administrator session can assume. A reviewed role change removes it after the import is verified. |
+| prod | 2026-12-24 | `22f8760ee3236d33e0b8c7d5bce748e2d125a13c57906b947cf65ffb2d3c8d7f` | `archive.tar.gz` and `manifest.json` under `staging/<generation>/` in `soccer-archive-prod-793680745829` | `soccer-archive-prod-stage`, which only Craig's workloads administrator session could assume. The archive inputs stopped naming it on 2026-12-25, after the import and its recovery copy were verified. A reviewed role change removes it. |
 
 The dev upload ran on 2026-12-24. [Run 51695327112](https://github.com/CraigDevJohnson/soccer/actions/runs/51695327112) imported the generation, and [run 51695980055](https://github.com/CraigDevJohnson/soccer/actions/runs/51695980055) restored and verified it. Its receipt shows 10,144 evidence files and 17 tables with 458,516 rows, the same totals as the export on the Mac. The staged copy stays in the bucket. No archive role can delete an object there.
 
-The production upload is the same generation, exported again from the frozen Mac. It runs once the role's approved plan is applied.
+The production upload ran on 2026-12-24. It is the same generation, exported again from the frozen Mac. On 2026-12-25, [run 51743284849](https://github.com/CraigDevJohnson/soccer/actions/runs/51743284849) imported it, [run 51744330549](https://github.com/CraigDevJohnson/soccer/actions/runs/51744330549) restored and verified it, and [run 51744827739](https://github.com/CraigDevJohnson/soccer/actions/runs/51744827739) verified its replica in the recovery bucket. Each receipt shows 10,144 evidence files and 17 tables with 458,516 rows, the same totals as the export on the Mac. The staged copy stays in the bucket. No archive role can delete an object there.
 
 ## Run one bounded refresh
 
