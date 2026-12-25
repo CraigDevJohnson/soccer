@@ -30,11 +30,11 @@ Downloads, Session links, Member links and Google event bodies use the same word
 | `GET /teams?q=…` | Name search at the Facility (a Team ID matches too) |
 | `GET /divisions` | Divisions at the Facility |
 | `GET /divisions/{divisionID}/teams` | Teams in one division |
-| `POST /calendar` | The chosen games as an .ics download |
-| `POST /links` | A Session link for the chosen games: `{token, url, teams, failed}` |
+| `POST /calendar` | The chosen games as an .ics download (up to 20 Teams) |
+| `POST /links` | A Session link for the chosen games (up to 10 Teams): `{token, url, teams, failed}` |
 | `GET /links/{token}` (or `{token}.ics`) | What a calendar app fetches: the chosen games, read afresh from the league, and a notice once a Team's Session is over. `HEAD` works too |
-| `POST /feeds` | The calendar behind a Member link, and its Remembered teams moved on to their next Session: `{calendar, teams}` (see Member links) |
-| `POST /events` | The chosen games as Google Calendar event bodies, for the site to write into a Member's Google calendar: `{events}` (see Google Calendar events) |
+| `POST /feeds` | The calendar behind a Member link (up to 10 Remembered teams), and its Remembered teams moved on to their next Session: `{calendar, teams}` (see Member links) |
+| `POST /events` | The chosen games as Google Calendar event bodies (up to 20 Teams), for the site to write into a Member's Google calendar: `{events}` (see Google Calendar events) |
 | `GET /league` | Whether the league's schedule service is answering: `{answering}` (see [Is the league answering?](#is-the-league-answering)) |
 | `GET /healthz` | 204 |
 
@@ -47,6 +47,8 @@ Only `GET /teams/{teamID}` includes a game's `result`. For the ROVERS game above
 ```
 
 `since` is the `as_of` of the schedule the person ticked from, so a game that starts while the page is open stays ticked; without it the default is judged from the moment of the request.
+
+A person picks at most ten Teams, so `GET /schedule` and a Session link take ten different Team IDs, and a link is checked when it is made and each time it is read. `POST /calendar` and `POST /events` take 20, the most a Member link can hold, because the site's daily update sends them every Team ID of a Member. The site keeps a person's own download or Add to ten. Above a limit the answer is `invalid_team_id`, or `invalid_link` for a link that is read, and the league is not asked.
 
 A Session link's token carries that choice and the moment it was made, so nothing about a Visitor is stored. Games starting after that moment are in unless excluded, so games the league posts later join the link by themselves.
 
@@ -112,7 +114,7 @@ The notice goes on the day after the Team's last game, or, when only the eight q
 
 ## Member links
 
-A Member link is a signed-in Member's own calendar address, which follows their Teams from one Session to the next. The site keeps the Member's Remembered teams, at most five, and serves the address; nothing about a Member is stored here. Each Remembered team is its Team IDs, newest first, at most two. On every fetch the site sends them to `POST /feeds`:
+A Member link is a signed-in Member's own calendar address, which follows their Teams from one Session to the next. The site keeps the Member's Remembered teams, at most ten, and serves the address; nothing about a Member is stored here. Each Remembered team is its Team IDs, newest first, at most two, so one calendar combines at most 20. On every fetch the site sends them to `POST /feeds`:
 
 ```json
 {"teams": [["223344", "123456"], ["654321"]]}

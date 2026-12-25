@@ -19,8 +19,13 @@ import (
 // GameLength is the fallback when the division gives no game length.
 const GameLength = 45 * time.Minute
 
-// MaxTeams caps how many Teams one calendar combines.
+// MaxTeams caps how many Teams a person picks, for a schedule or a Session
+// link.
 const MaxTeams = 10
+
+// MaxMemberTeams caps how many Teams one calendar combines: a Member's ten
+// Remembered teams, each with the Session before.
+const MaxMemberTeams = 20
 
 // ErrNoTeams means no Team could be read at all.
 var ErrNoTeams = errors.New("no team could be read")
@@ -200,7 +205,7 @@ func NormalizeTeamIDs(raw []string, limit int) ([]string, error) {
 // ErrNoTeams if every Team ID was simply unknown. Games starting at or after
 // now are Remaining.
 func Combine(ctx context.Context, src league.Teams, teamIDs []string, now time.Time) (Schedule, error) {
-	ids, err := NormalizeTeamIDs(teamIDs, MaxTeams)
+	ids, err := NormalizeTeamIDs(teamIDs, MaxMemberTeams)
 	if err != nil {
 		return Schedule{}, err
 	}

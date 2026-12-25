@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-25
 
+- A Member link holds ten Remembered teams, up from five ([the-lobby#343](https://github.com/CraigDevJohnson/the-lobby/issues/343)). Each keeps up to two Team IDs, so `POST /feeds`, `POST /calendar` and `POST /events` now take 20 Team IDs. `GET /schedule` and Session links stay at ten.
 - The Boise archive worker gets 3,008 MB of memory, up from 2,048 MB. That is the most AWS allows in this account, which refused 4,096 MB. It holds the whole archive in memory and needs about 1,310 MB today. Daily runs are estimated to add about 13 MB each, so the old limit would last about two months and this one about four. Collection stays off and the schedule stays disabled.
 - The production Boise archive worker moves to the image that writes the last known games file, the one dev runs. Craig approves the production apply. Collection stays off and the schedule stays disabled.
 - The dev Boise archive worker moves to the image built from `main` at `604454a`, the first that writes the last known games file. This merge updates the dev worker, which stays off. Production keeps its image until it gets the same one.

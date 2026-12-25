@@ -19,8 +19,9 @@ import (
 )
 
 // MaxRemembered is the most Remembered teams one Member link holds. Each
-// keeps at most two Team IDs, so a feed reads at most schedule.MaxTeams.
-const MaxRemembered = schedule.MaxTeams / 2
+// keeps at most two Team IDs, so a feed reads at most
+// schedule.MaxMemberTeams.
+const MaxRemembered = schedule.MaxMemberTeams / 2
 
 // feedName is the name of every Member link's calendar.
 const feedName = "Let's Plan Soccer"

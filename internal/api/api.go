@@ -327,7 +327,9 @@ func (h *Handler) readChoice(w http.ResponseWriter, r *http.Request) (schedule.S
 	}, true
 }
 
-// POST /calendar: the chosen games as a file to download.
+// POST /calendar: the chosen games as a file to download. Like POST /events
+// it takes schedule.MaxMemberTeams, because the site's daily update asks for
+// every Team ID of a Member.
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	sel, ok := h.readChoice(w, r)
 	if !ok {
