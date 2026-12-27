@@ -254,6 +254,21 @@ class UnstartedDivisionTests(HostedCase):
         # Listed divisions come first, whatever room that leaves.
         self.day([104, 105, 106], {i: division(ident=i) for i in (104, 105, 106)}, number=12, budget=14)
 
+    def test_a_game_the_league_took_off_does_not_outrank_one_still_listed(self):
+        listed = game(3, LATER, 500005, 500006)
+        for name in ("home_team", "visitor_team"):
+            listed[name] = {**listed[name], "UDivSeasonID": 101}
+        self.day([100, 101], {100: division(game(2, COMING)), 101: division(listed, ident=101)}, number=10)
+        self.day([100, 101], {100: division(), 101: division(listed, ident=101)}, number=11)
+        # Room for one: 13 requests less 10 spare, the catalog and the date.
+        self.day([], {101: division(listed, ident=101)}, number=12, budget=13)
+        # With room for both, the empty one waits for its new schedule.
+        self.day([], {100: division(), 101: division(listed, ident=101)}, number=13)
+
+    def test_a_division_whose_team_plays_on_anothers_list_is_followed(self):
+        self.day([100, 101], {100: division(game(1, PLAYED)), 101: division(between(2, COMING), ident=101)}, number=10)
+        self.day([], {100: division(game(1, PLAYED)), 101: division(between(2, COMING), ident=101)}, number=11)
+
     def test_a_job_admitted_before_the_rule_keeps_its_scope(self):
         self.day([100], {100: division()}, number=10)
         self.responses = [response([])]

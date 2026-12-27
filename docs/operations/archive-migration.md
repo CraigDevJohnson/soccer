@@ -125,7 +125,7 @@ After it selects a new generation, the worker writes `control/last-known-games.j
 
 The [calendar backend](../../README.md#last-known-games) may read this one object and nothing else in the bucket. The object is limited to 1 MiB, and a full Session is about 0.3 MiB. If it would be larger, the worker keeps the old file, finishes the job and writes an `archive_attention` line with the reason `last_known_games`.
 
-The league's catalog drops a division when its registration closes, up to five weeks before its first game. Each job therefore also asks for divisions that have a coming game, and for divisions that never had a game and were in the catalog in the last six weeks. They take only the requests left below the job's budget less ten, soonest game first. The ten stay free for retries and newly named divisions. A job admitted before this rule keeps its scope. A worker image without the rule cannot continue a job admitted with it, so change images only while no job is unfinished.
+The league's catalog drops a division when its registration closes, up to five weeks before its first game. Each job therefore also asks for divisions with a coming game on the newest lists, and for divisions that have not started to play and were in the catalog in the last six weeks. They take only the requests left below the job's budget less ten, soonest game first. The ten stay free for retries and newly named divisions. A job admitted before this rule keeps its scope. A worker image without the rule cannot continue a job admitted with it, so change images only while no job is unfinished.
 
 The first file appears after the first refresh by a worker image that has this code. An import does not write one.
 
