@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/CraigDevJohnson/soccer/internal/calendar"
 	"github.com/CraigDevJohnson/soccer/internal/league"
 	"github.com/CraigDevJohnson/soccer/internal/next"
 )
@@ -26,8 +30,9 @@ func (f finderFunc) Find(ctx context.Context, _ league.Teams, teamID string) (ne
 }
 
 type feedBody struct {
-	Calendar string
-	Teams    [][]string
+	Calendar     string
+	Teams        [][]string
+	GoogleEvents []calendar.GoogleEvent `json:"google_events"`
 }
 
 func uids(calendar string) []string {
@@ -38,6 +43,89 @@ func uids(calendar string) []string {
 		}
 	}
 	return out
+}
+
+const twoTeamsWithGoogleEvents = `{"teams":[["111111"],["222222"]],"google_events":true}`
+
+func TestFeedGoogleEventsAreOptional(t *testing.T) {
+	h, _ := newServer(t, fakeTeams{}, fakeDirectory{})
+	plain := do(t, h, "POST", "/feeds", twoTeams)
+	fields := decode[map[string]any](t, plain)
+	if plain.Code != http.StatusOK || len(fields) != 2 || fields["calendar"] == nil || fields["teams"] == nil {
+		t.Fatalf("without the flag: status %d, fields %v", plain.Code, slices.Sorted(maps.Keys(fields)))
+	}
+	off := do(t, h, "POST", "/feeds", `{"teams":[["111111"],["222222"]],"google_events":false}`)
+	if off.Code != plain.Code || off.Body.String() != plain.Body.String() {
+		t.Errorf("google_events false changed the response (status %d)", off.Code)
+	}
+	on := do(t, h, "POST", "/feeds", twoTeamsWithGoogleEvents)
+	expanded := decode[map[string]any](t, on)
+	if on.Code != http.StatusOK || expanded["google_events"] == nil {
+		t.Fatalf("expected google_events with the flag set (status %d)", on.Code)
+	}
+	delete(expanded, "google_events")
+	if !reflect.DeepEqual(expanded, fields) {
+		t.Error("asking for Google events changed the rest of the feed")
+	}
+}
+
+func TestFeedGoogleEventsAfterFollowingATeam(t *testing.T) {
+	played := league.Game{
+		Start: at(4, 19), Field: "North Court", Home: "KICKERS", Away: "ROVERS",
+		Result: league.Result{Score: &league.Score{Home: 3, Away: 1}},
+	}
+	upcoming := league.Game{ID: "9100003", Start: at(25, 20), Field: "2", Home: "OWLS", Away: "ROVERS"}
+	teams := &countedTeams{Teams: sessionTeams{
+		"111111": {Name: "ROVERS", Season: "173", CoachID: "900001", Division: league.Division{ID: "d1"}, Games: []league.Game{played}},
+		"222222": {Name: "KICKERS", Season: "173", Division: league.Division{ID: "d1"}, Games: []league.Game{played}},
+		"311111": {Name: "ROVERS", Season: "2027", Division: league.Division{ID: "d2"}, Games: []league.Game{upcoming}},
+	}}
+	h, _ := newHandler(teams, fakeDirectory{})
+	var divisions atomic.Int32
+	h.Divisions = divisionFunc(func(_ context.Context, id string) (league.DivisionSeason, error) {
+		divisions.Add(1)
+		length := map[string]time.Duration{"d1": 35, "d2": 50}[id] * time.Minute
+		return league.DivisionSeason{ID: id, GameLength: length, NumGames: 1}, nil
+	})
+	r := h.Router()
+	rec := do(t, r, "POST", "/feeds", twoTeamsWithGoogleEvents)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("feed: %d %s", rec.Code, rec.Body)
+	}
+	if want := map[string]int{"111111": 1, "222222": 1, "311111": 1}; !maps.Equal(teams.reads, want) || divisions.Load() != 2 {
+		t.Errorf("Team reads = %v, division reads = %d, want one per Team and division", teams.reads, divisions.Load())
+	}
+	got := decode[feedBody](t, rec)
+	if want := [][]string{{"311111", "111111"}, {"222222"}}; !slices.EqualFunc(got.Teams, want, slices.Equal) {
+		t.Errorf("teams = %v, want %v", got.Teams, want)
+	}
+	ids := uids(got.Calendar)
+	if want := []string{"game-20261004T1900-North Court", "game-9100003", "session-over-222222"}; !slices.Equal(ids, want) {
+		t.Fatalf("calendar UIDs = %v, want %v", ids, want)
+	}
+	if len(got.GoogleEvents) != 2 {
+		t.Fatalf("got %d Google events, want both games and no notice", len(got.GoogleEvents))
+	}
+	for i, end := range []time.Time{played.Start.Add(35 * time.Minute), upcoming.Start.Add(50 * time.Minute)} {
+		event := got.GoogleEvents[i]
+		if key := event.ExtendedProperties.Private["game_id"]; "game-"+key != ids[i] {
+			t.Errorf("event %d has game_id %q, calendar UID %q", i, key, ids[i])
+		}
+		if event.End.DateTime != end.Format(time.RFC3339) || !strings.Contains(got.Calendar, "DTEND;TZID=America/Denver:"+end.Format("20060102T150405")+"\r\n") {
+			t.Errorf("want %s to end at %v in both formats, Google end = %s", ids[i], end, event.End.DateTime)
+		}
+	}
+	if !strings.HasPrefix(got.GoogleEvents[0].ID, "lps") || got.GoogleEvents[1].ID != "9100003" {
+		t.Errorf("Google IDs = %q, %q", got.GoogleEvents[0].ID, got.GoogleEvents[1].ID)
+	}
+
+	events := do(t, r, "POST", "/events", `{"team_ids":["311111","111111","222222"],"since":"2026-10-01T00:00:00Z"}`)
+	if events.Code != http.StatusOK {
+		t.Fatalf("events: %d %s", events.Code, events.Body)
+	}
+	if !reflect.DeepEqual(decode[map[string]any](t, rec)["google_events"], decode[map[string]any](t, events)["events"]) {
+		t.Error("Google event bodies differ between /feeds and /events")
+	}
 }
 
 // A Remembered team whose newest Team answers follow takes the next
@@ -172,6 +260,11 @@ func TestFeedEmptyCalendar(t *testing.T) {
 			!slices.EqualFunc(got.Teams, teams, slices.Equal) {
 			t.Fatalf("%s: %+v", body, got)
 		}
+		rec = do(t, h, "POST", "/feeds", jsonBody(t, map[string]any{"teams": teams, "google_events": true}))
+		events := decode[feedBody](t, rec).GoogleEvents
+		if rec.Code != http.StatusOK || events == nil || len(events) != 0 {
+			t.Errorf("%s with google_events: status %d, want 200 and an empty array", body, rec.Code)
+		}
 	}
 
 	down, logs := newServer(t, fakeTeams{down: true}, fakeDirectory{})
@@ -180,8 +273,13 @@ func TestFeedEmptyCalendar(t *testing.T) {
 	}
 	// One Team's games missing would make the app delete them.
 	flaky, _ := newServer(t, fakeTeams{downOnly: "222222"}, fakeDirectory{})
-	if rec := do(t, flaky, "POST", "/feeds", `{"teams":[["111111"],["222222"]]}`); rec.Code != http.StatusServiceUnavailable {
+	rec := do(t, flaky, "POST", "/feeds", twoTeams)
+	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("one Team down: %d %s", rec.Code, rec.Body)
+	}
+	withEvents := do(t, flaky, "POST", "/feeds", twoTeamsWithGoogleEvents)
+	if withEvents.Code != rec.Code || withEvents.Body.String() != rec.Body.String() {
+		t.Errorf("one Team down with google_events: %d %s", withEvents.Code, withEvents.Body)
 	}
 }
 
@@ -220,12 +318,18 @@ func TestFeedNoticeForAMember(t *testing.T) {
 func TestFeedRefusesBadBodies(t *testing.T) {
 	h, _ := newServer(t, fakeTeams{}, fakeDirectory{})
 	for body, code := range map[string]string{
-		`not json`:                                 "bad_request",
-		`{"teams":[["111111"]],"extra":1}`:         "bad_request",
-		`{"teams":[["111111"]]} {"teams":[]}`:      "bad_request",
-		`{"teams":[[]]}`:                           "invalid_team_id",
-		`{"teams":[["111111","222222","444444"]]}`: "invalid_team_id",
-		`{"teams":[["12"]]}`:                       "invalid_team_id",
+		`not json`:                                       "bad_request",
+		`{"teams":[["111111"]],"extra":1}`:               "bad_request",
+		`{"teams":[],"google_events":null}`:              "bad_request",
+		`{"teams":[],"google_events":"true"}`:            "bad_request",
+		`{"teams":[],"google_events":1}`:                 "bad_request",
+		`{"teams":[],"google_events":[]}`:                "bad_request",
+		`{"teams":[],"google_events":{}}`:                "bad_request",
+		`{"teams":[],"google_events":true,"since":null}`: "bad_request",
+		`{"teams":[["111111"]]} {"teams":[]}`:            "bad_request",
+		`{"teams":[[]]}`:                                 "invalid_team_id",
+		`{"teams":[["111111","222222","444444"]]}`:       "invalid_team_id",
+		`{"teams":[["12"]]}`:                             "invalid_team_id",
 	} {
 		if rec := do(t, h, "POST", "/feeds", body); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), code) {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)

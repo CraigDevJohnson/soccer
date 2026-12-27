@@ -107,7 +107,7 @@ func noticeCandidates(s schedule.Schedule, ids []string) (after []string, checks
 	return after, checks
 }
 
-func (h *Handler) renderWithNotices(ctx context.Context, s schedule.Schedule, sel schedule.Selection, name string, ids []string, member bool) (string, error) {
+func (h *Handler) renderWithNotices(ctx context.Context, s schedule.Schedule, sel schedule.Selection, name string, ids []string, member bool) (string, []calendar.Event, error) {
 	page := h.soccerPage()
 	var after []string
 	var checks []noticeCheck
@@ -122,7 +122,9 @@ func (h *Handler) renderWithNotices(ctx context.Context, s schedule.Schedule, se
 		nextURL := page + "?" + url.Values{"after": after}.Encode()
 		notices = h.sessionNotices(checks, facts, nextURL, member, now)
 	}
-	return calendar.Write(calendar.Calendar{Name: name, Events: calendarEvents(chosen), Notices: notices}, now)
+	events := calendarEvents(chosen)
+	body, err := calendar.Write(calendar.Calendar{Name: name, Events: events, Notices: notices}, now)
+	return body, events, err
 }
 
 func (h *Handler) sessionNotices(checks []noticeCheck, divisions divisionFacts, nextURL string, member bool, now time.Time) []calendar.Notice {

@@ -420,7 +420,7 @@ func (h *Handler) serveLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := h.renderWithNotices(r.Context(), s, sel, teamsCalendarName(s), sel.TeamIDs, false)
+	body, _, err := h.renderWithNotices(r.Context(), s, sel, teamsCalendarName(s), sel.TeamIDs, false)
 	if err != nil {
 		h.Log.Error("render calendar", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not build the calendar")

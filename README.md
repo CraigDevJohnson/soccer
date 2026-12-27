@@ -33,7 +33,7 @@ Downloads, Session links, Member links and Google event bodies use the same word
 | `POST /calendar` | The chosen games as an .ics download (up to 20 Teams) |
 | `POST /links` | A Session link for the chosen games (up to 10 Teams): `{token, url, teams, failed}` |
 | `GET /links/{token}` (or `{token}.ics`) | What a calendar app fetches: the chosen games, read afresh from the league, and a notice once a Team's Session is over. `HEAD` works too |
-| `POST /feeds` | The calendar behind a Member link (up to 10 Remembered teams), and its Remembered teams moved on to their next Session: `{calendar, teams}` (see Member links) |
+| `POST /feeds` | The calendar behind a Member link and up to 10 Remembered teams after the next Session check (`calendar`, `teams`). With `"google_events": true`, it also returns Google Calendar event bodies (see [Member links](#member-links)) |
 | `POST /events` | The chosen games as Google Calendar event bodies (up to 20 Teams), for the site to write into a Member's Google calendar: `{events}` (see Google Calendar events) |
 | `GET /league` | Whether the league's schedule service is answering: `{answering}` (see [Is the league answering?](#is-the-league-answering)) |
 | `GET /healthz` | 204 |
@@ -125,6 +125,8 @@ and gets back the calendar text and the Remembered teams as they now are, which 
 ```json
 {"calendar": "BEGIN:VCALENDAR…", "teams": [["334455", "223344"], ["654321"]]}
 ```
+
+The site can add `"google_events": true` to the request to get [Google Calendar event bodies](#google-calendar-events) in the same answer. The `google_events` list holds every game, played and remaining, in calendar order. Each body matches what `POST /events` would return for that game, with no extra reads from the league. End-of-Session notices stay in `calendar` alone. With no games the list is `[]`. If the site omits the field or sends `false`, the answer has only `calendar` and `teams`.
 
 First, each Remembered team's newest Team ID goes through the next-Session finder (`GET /teams/{teamID}/next`), at most four at a time within two seconds. On `follow`, the new Team ID goes in front and only the two newest are kept, so the calendar keeps the Session before and gets the new Team's games as soon as the league posts them, and anything older drops off. A check that fails or runs out of time leaves that team as it is until a later fetch and writes a `follow_check_failed` line, never `league_unavailable`, because the calendar still answers. A Team ID the league no longer knows has nowhere to go, and a team never follows into a Team the Member already keeps as a Remembered team of its own, or into one that an earlier team in the list follows into on the same fetch.
 
