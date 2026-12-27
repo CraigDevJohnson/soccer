@@ -73,7 +73,7 @@ The production upload ran on 2026-12-24. It is the same generation, exported aga
 
 Coordinate the sole live writer before any job. Stop local collection, check that the latest job is terminal and record any provider backoff. Disable every local launch path, export under the exporter's own lock, then keep the Mac writer disabled through authority transfer. An independently held exclusive lock makes export refuse. If the handoff is interrupted, keep collection off until an operator chooses one authoritative copy.
 
-Dispatch **Soccer archive activation** on `main`. Mode `off` closes the request gate. Mode `manual` allows explicit jobs. Mode `daily` is production-only. Shutting off collection prevents further requests at the next gate check. Allow an already-started request to finish. Before enabling a writer, activation checks that the other environment is off, its job is idle or finished, and its provider backoff has elapsed. An unreadable peer or a queued daily job blocks the switch. Keep the Mac writer stopped independently.
+Dispatch **Soccer archive activation** on `main`. Mode `off` closes the request gate. Mode `manual` allows explicit jobs. Mode `daily` is production-only. In production, activation also sets the daily schedule: `daily` enables it, and `off` and `manual` disable it ([stop and restart](#stop-and-restart-daily-collection)). Shutting off collection prevents further requests at the next gate check. Allow an already-started request to finish. Before enabling a writer, activation checks that the other environment is off, its job is idle or finished, and its provider backoff has elapsed. An unreadable peer or a queued daily job blocks the switch. Keep the Mac writer stopped independently.
 
 Dispatch **Soccer archive**, operation `run`, with a JSON job. Each job has one end date, up to 28 inclusive dates, the upcoming catalog and discovered divisions. A new manual job must advance the latest admitted date. Repeat the current request with the same date, window and initial budget to continue it. The initial manual budget is 1 to 100 upstream attempts. Each approved extension adds 1 to 100 attempts to that job. The worker reserves each attempt before HTTP, including retries. It retains sanitized outcomes and provider backoff before issuing another request.
 
@@ -135,11 +135,31 @@ The first production plan configures S3 replication to `soccer-archive-prod-reco
 
 After a verified publication, dispatch **Soccer archive**, operation `verify-recovery`, target `prod`. Replication is asynchronous. Wait for completion and retry a pending verification. Check that the independently restored generation matches the selected primary generation. When recovering an unfinished job, also reconcile journal and checkpoint versions through its last charged attempt. A successful baseline restore alone cannot prove that newer in-flight work was replicated. S3 live replication starts with new eligible writes. Any older objects require a separately approved reconciliation. [AWS S3 replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html)
 
+## Stop and restart daily collection
+
+In production, activation sets two things: the collection mode, which the worker checks before every league request, and the schedule `refresh` in the group `soccer-archive-prod`. Each run below waits for Craig's review.
+
+1. To stop, dispatch **Soccer archive activation** on `main` with target `prod` and mode `off`. The run's summary reads `{"environment": "prod", "mode": "off", "daily_schedule_enabled": false}`. A stop does not check the other environment. It closes the gate before it disables the schedule, so a run that fails partway is safe to dispatch again. A waiting infrastructure apply holds the same queue, so [reject it first](#bootstrap-dev-on-an-approved-plan).
+2. Check the schedule with a read-only profile. Its state is `DISABLED`.
+
+   ```sh
+   aws scheduler get-schedule --region us-west-2 --group-name soccer-archive-prod --name refresh --query State --output text
+   ```
+
+3. Check the worker. In **Soccer archive**, choose `run` with `{"operation":"resume"}`. While collection is off, the summary reads `{"status":"collection_disabled"}` and the worker writes nothing. With collection on, the same input continues an unfinished job, so use it only after a stop.
+4. Read the last job with `{"operation":"status"}`. It answers in every mode, from the checkpoint alone. The summary gives the `job`, its `status`, `spent`, `budget`, `generation` and `gaps`.
+5. To start again, dispatch **Soccer archive activation** with target `prod` and mode `daily`. It checks the other environment first, as for [any writer](#run-one-bounded-refresh). The summary reads `{"environment": "prod", "mode": "daily", "daily_schedule_enabled": true}`, and the schedule is `ENABLED` with the definition in `infra/archive/daily.json`.
+6. The next scheduled run starts by itself at 04:00 America/Boise. [Check it](#check-a-daily-refresh) like any daily refresh. It fetches the previous 13 dates and the current date, so it also covers the dates of a stop that lasted up to 13 days.
+
+A run's summary is on its page in GitHub only. The job log and the API do not carry it.
+
+This procedure ran in production on 2026-12-27 for [#101](https://github.com/CraigDevJohnson/soccer/issues/101). Collection was off for four minutes. Each activation job ran for under 20 seconds. The two worker calls took under a second each and wrote nothing. The only objects written were two versions of the collection setting. The next scheduled run, on 2026-12-28, published a new generation by itself, and `verify-recovery` verified its recovery copy.
+
 ## Recover after an interruption
 
 For an interrupted invocation, query status and inspect the job's charged attempts and next eligible time. Use `resume` after that time. A lost response remains an interrupted attempt. Check the provider's status before authorizing another request. Known invalid dates and missing scores stay visible.
 
-For a suspected bad generation, turn collection off. Keep the active pointer, worker checkpoint, settings, immutable journal and generation versions. Restore the selected generation in an independent directory or a separate approved recovery deployment. Compare identities, evidence, report hashes and accepted attempts after that generation. The import role cannot overwrite the active pointer. A live rollback or deliberate writer change needs a reviewed recovery plan that reconciles later accepted observations and the job checkpoint together. Keep the Mac recovery copy until a hosted restore has been demonstrated.
+For a suspected bad generation, [turn collection off](#stop-and-restart-daily-collection). Keep the active pointer, worker checkpoint, settings, immutable journal and generation versions. Restore the selected generation in an independent directory or a separate approved recovery deployment. Compare identities, evidence, report hashes and accepted attempts after that generation. The import role cannot overwrite the active pointer. A live rollback or deliberate writer change needs a reviewed recovery plan that reconciles later accepted observations and the job checkpoint together. Keep the Mac recovery copy until a hosted restore has been demonstrated.
 
 ## Check worker memory
 
