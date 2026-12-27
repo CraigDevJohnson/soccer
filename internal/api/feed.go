@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/CraigDevJohnson/soccer/internal/calendar"
 	"github.com/CraigDevJohnson/soccer/internal/league"
 	"github.com/CraigDevJohnson/soccer/internal/next"
 	"github.com/CraigDevJohnson/soccer/internal/schedule"
@@ -34,7 +35,18 @@ var followBudget = 2 * time.Second
 // feedRequest is the body of POST /feeds: each Remembered team's Team IDs,
 // newest first, one or two of them.
 type feedRequest struct {
-	Teams [][]string `json:"teams"`
+	Teams        [][]string `json:"teams"`
+	GoogleEvents strictBool `json:"google_events"`
+}
+
+// A plain bool would accept JSON null as if the field were absent.
+type strictBool bool
+
+func (b *strictBool) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("expected a boolean")
+	}
+	return json.Unmarshal(data, (*bool)(b))
 }
 
 // feedTeams keeps the Teams one POST /feeds has read, so the calendar does
@@ -73,14 +85,15 @@ func (f *feedTeams) Team(ctx context.Context, teamID string) (league.Team, error
 // carries the Remembered teams as they now are, for the site to keep:
 // {"calendar": "<ics text>", "teams": [["311111", "111111"]]}. The calendar
 // holds every game, played and remaining, of every Team ID, and is built and
-// failed as a Session link's is.
+// failed as a Session link's is. With google_events set to true, the site
+// also gets a Google Calendar event body for each game in calendar order.
 func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
-	teams, ok := h.readFeed(w, r)
+	req, ok := h.readFeed(w, r)
 	if !ok {
 		return
 	}
 	src := &feedTeams{src: h.Teams, read: map[string]league.Team{}}
-	teams = h.follow(r.Context(), src, teams)
+	teams := h.follow(r.Context(), src, req.Teams)
 	var ids, newest []string
 	for _, t := range teams {
 		ids = append(ids, t...)
@@ -93,17 +106,21 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// A zero Since keeps every game, played ones too.
-	body, err := h.renderWithNotices(r.Context(), s, schedule.Selection{}, feedName, newest, true)
+	body, events, err := h.renderWithNotices(r.Context(), s, schedule.Selection{}, feedName, newest, true)
 	if err != nil {
 		h.Log.Error("render calendar", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not build the calendar")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"calendar": body, "teams": teams})
+	resp := map[string]any{"calendar": body, "teams": teams}
+	if req.GoogleEvents {
+		resp["google_events"] = calendar.GoogleEvents(events)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // readFeed reads and checks the Remembered teams, trimming each Team ID.
-func (h *Handler) readFeed(w http.ResponseWriter, r *http.Request) ([][]string, bool) {
+func (h *Handler) readFeed(w http.ResponseWriter, r *http.Request) (feedRequest, bool) {
 	var req feedRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	dec.DisallowUnknownFields()
@@ -115,36 +132,36 @@ func (h *Handler) readFeed(w http.ResponseWriter, r *http.Request) ([][]string, 
 	switch {
 	case errors.As(err, &tooBig):
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "body is too large")
-		return nil, false
+		return feedRequest{}, false
 	case err != nil:
 		writeError(w, http.StatusBadRequest, "bad_request", "body must be JSON with teams")
-		return nil, false
+		return feedRequest{}, false
 	}
 	if len(req.Teams) > MaxRemembered {
 		h.scheduleError(w, &schedule.InvalidError{Reasons: []string{fmt.Sprintf("at most %d Remembered teams", MaxRemembered)}})
-		return nil, false
+		return feedRequest{}, false
 	}
-	teams := make([][]string, len(req.Teams))
 	var bad []string
-	for i, t := range req.Teams {
+	for _, t := range req.Teams {
 		if len(t) < 1 || len(t) > 2 {
 			bad = append(bad, "a Remembered team has one or two team IDs")
 			continue
 		}
-		for _, raw := range t {
+		for i, raw := range t {
 			id, err := league.ValidTeamID(raw)
 			if err != nil {
 				bad = append(bad, err.Error())
 				continue
 			}
-			teams[i] = append(teams[i], id)
+			t[i] = id
 		}
 	}
 	if len(bad) > 0 {
 		h.scheduleError(w, &schedule.InvalidError{Reasons: bad})
-		return nil, false
+		return feedRequest{}, false
 	}
-	return teams, true
+	req.Teams = nonNil(req.Teams)
+	return req, true
 }
 
 // follow moves each Remembered team on to its next Session when the
