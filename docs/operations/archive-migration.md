@@ -98,7 +98,7 @@ Review the trial, cost and request budget before approving `daily`. The schedule
 
 ## Check a daily refresh
 
-Each new scheduled job reserves up to **150 attempts**. One catalog, 14 dates and 125 divisions use 140, leaving ten for additional divisions or retries. A duplicate trigger adds no allowance. One invocation can work on two dates, so two full daily budgets allow up to 300 attempts. Requests run one at a time with at least one second between them. A deadline or provider backoff can stop the invocation sooner.
+Each new scheduled job reserves up to **150 attempts**. One catalog, 14 dates and 125 divisions use 140, leaving ten for additional divisions or retries. Divisions [between registration and their first game](#the-last-known-games) are asked for only within those 140. A duplicate trigger adds no allowance. One invocation can work on two dates, so two full daily budgets allow up to 300 attempts. Requests run one at a time with at least one second between them. A deadline or provider backoff can stop the invocation sooner.
 
 1. In **Soccer archive**, choose `run` with `{"operation":"status"}`. Check the job summary for `job`, `status`, `spent`, `budget` and `queued_daily`. A successful workflow can still report `paused_budget`.
 2. At a pause, the previous generation stays active. Check `base_generation` and `base_snapshot_as_of`. The worker derives `base_age_seconds` from the verified manifest’s `snapshot_as_of` timestamp at each status read. This measures archive age, which can differ from the age of individual standings. If the age is unknown, `base_age_unknown` gives the reason. An older checkpoint can show `not_recorded`, an empty baseline `empty_archive` and a timestamp ahead of the worker clock `clock_skew`.
@@ -124,6 +124,8 @@ SQL
 After it selects a new generation, the worker writes `control/last-known-games.json` from that generation: the coming games, the Teams that play in them, and each Team's own division with the time the league last answered for it. A division that failed keeps its earlier time and games, except a game that another Team's division has listed or dropped since. A refresh that pauses or fails leaves the file as it was. If an invocation ends before the write, the next one finishes it.
 
 The [calendar backend](../../README.md#last-known-games) may read this one object and nothing else in the bucket. The object is limited to 1 MiB, and a full Session is about 0.3 MiB. If it would be larger, the worker keeps the old file, finishes the job and writes an `archive_attention` line with the reason `last_known_games`.
+
+The league's catalog drops a division when its registration closes, up to five weeks before its first game. Each job therefore also asks for divisions that have a coming game, and for divisions that never had a game and were in the catalog in the last six weeks. They take only the requests left below the job's budget less ten, soonest game first. The ten stay free for retries and newly named divisions. A job admitted before this rule keeps its scope. A worker image without the rule cannot continue a job admitted with it, so change images only while no job is unfinished.
 
 The first file appears after the first refresh by a worker image that has this code. An import does not write one.
 

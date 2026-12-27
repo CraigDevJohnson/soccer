@@ -31,6 +31,10 @@ TERMINAL = {"completed", "completed_with_gaps"}
 JOB_ID = re.compile(r"(?:refresh|daily)-\d{4}-\d{2}-\d{2}")
 DAILY_DAYS = 14
 DAILY_BUDGET = 150
+# Requests a job keeps for retries and for divisions its dates newly name.
+SPARE_REQUESTS = 10
+# The league has closed registration up to five weeks before the first game.
+FOLLOW_UNSTARTED_DAYS = 42
 
 
 def scope(event):
@@ -222,6 +226,11 @@ def replay(store, checkpoint):
     # A frozen local scan can contain an attempt interrupted before handoff.
     # Use the durable admission time in every reconstruction of that baseline.
     store.recover_interrupted(job["created"])
+    # A job admitted before this rule has no limit on record and keeps its scope.
+    if "unstarted_limit" in job:
+        store.follow_unstarted = (
+            job["unstarted_limit"], datetime.fromtimestamp(job["created"], BOISE).date().isoformat(),
+            job["created"] - timedelta(days=FOLLOW_UNSTARTED_DAYS).total_seconds())
     store.begin_refresh(sqlite_job(job), end - timedelta(days=job["days"] - 1), end, True, job["created"])
     for number in range(1, job["spent"] + 1):
         event, _ = checkpoint.objects.read(checkpoint.journal_key(number))
@@ -353,6 +362,7 @@ def admit(checkpoint, generations, origin, pointer, etag, request, *, daily, now
         source.begin_refresh(internal_job, start, end, True, now)
         next_request_at = max(source.next_request_at(), checkpoint.value.get("next_request_at", 0))
     checkpoint.save(status="running", job=job, sqlite_job=internal_job, **request, initial_budget=request["budget"],
+                    unstarted_limit=request["budget"] - SPARE_REQUESTS,
                     base=pointer["generation"], base_etag=etag, base_snapshot_as_of=restored.snapshot_as_of,
                     spent=0, pending=None, extensions={}, released_blocks=[],
                     next_request_at=next_request_at, created=now, gaps=0, generation=None, completed_at=None,

@@ -196,3 +196,74 @@ class LastKnownTests(HostedCase):
         self.assertEqual(done["status"], "completed")
         self.assertEqual(json.loads(logs.getvalue())["reason"], "last_known_games")
 
+
+class UnstartedDivisionTests(HostedCase):
+    """Divisions between the end of their registration and their first game."""
+
+    def day(self, listed, answers, *, number, budget=100):
+        """Refresh one more date; answers maps each division asked for to its reply."""
+        self.advance(86400)
+        start = len(self.events)
+        self.responses = [response([{"UDivSeasonID": i} for i in listed]), response({"data": {}}),
+                          *answers.values()]
+        done = self.invoke({"operation": "refresh", "through": f"2010-09-{number}", "days": 1, "budget": budget})
+        self.assertEqual([int(key) for kind, key in self.events[start:] if kind == "division"], list(answers))
+        self.assertEqual(self.responses, [])
+        return done
+
+    def games(self):
+        return {d["id"]: ([g["id"] for g in d["games"]], d["checked_at"][:10])
+                for d in self.objects.read(KEY)[0]["divisions"]}
+
+    def test_a_schedule_posted_after_registration_closed_reaches_the_file_and_stays_checked(self):
+        self.day([100], {100: division()}, number=10)
+        self.assertEqual(self.games(), {})
+        self.day([], {100: division()}, number=11)
+        self.day([], {100: division(game(2, COMING))}, number=12)
+        self.assertEqual(self.games(), {"100": (["2"], "2027-01-18")})
+        # Still asked for with a schedule, or the seven days would run out.
+        done = self.day([], {100: division(game(2, COMING))}, number=13)
+        self.assertEqual(self.games(), {"100": (["2"], "2027-01-19")})
+        self.assertEqual((done["status"], done["gaps"]), ("completed", 0))
+
+    def test_a_division_that_never_gets_a_schedule_is_dropped_after_six_weeks(self):
+        self.day([100], {100: division()}, number=10)
+        self.advance(40 * 86400)
+        self.day([], {100: division()}, number=11)
+        self.advance(86400)
+        self.day([], {}, number=12)
+
+    def test_a_division_whose_games_are_over_is_not_followed(self):
+        self.day([100], {100: division(game(1, PLAYED))}, number=10)
+        self.day([], {}, number=11)
+
+    def test_a_division_the_league_removed_is_one_gap_and_not_asked_for_again(self):
+        self.day([100], {100: division()}, number=10)
+        self.assertEqual(self.day([], {100: Response(404, b"")}, number=11)["gaps"], 1)
+        self.assertEqual(self.day([], {}, number=12)["gaps"], 0)
+
+    def test_they_take_only_the_room_left_and_the_soonest_game_comes_first(self):
+        sooner = game(2, COMING, home=500003, away=500004)
+        for name in ("home_team", "visitor_team"):
+            sooner[name] = {**sooner[name], "UDivSeasonID": 103}
+        self.day([100, 101, 102, 103], {100: division(), 101: division(game(3, LATER, 500005, 500006), ident=101),
+                                        102: division(ident=102), 103: division(sooner, ident=103)}, number=10)
+        # 14 requests less 10 spare leave two after the catalog and the date.
+        done = self.day([], {100: division(), 103: division(sooner, ident=103)}, number=11, budget=14)
+        self.assertEqual((done["status"], done["spent"]), ("completed", 4))
+        # Listed divisions come first, whatever room that leaves.
+        self.day([104, 105, 106], {i: division(ident=i) for i in (104, 105, 106)}, number=12, budget=14)
+
+    def test_a_job_admitted_before_the_rule_keeps_its_scope(self):
+        self.day([100], {100: division()}, number=10)
+        self.responses = [response([])]
+        request = {"operation": "refresh", "through": "2010-09-11", "days": 1, "budget": 100}
+        self.objects.after_write = lambda key, value: key == WORKER and value.get("spent") == 1 and not value["pending"]
+        with self.assertRaisesRegex(RuntimeError, "lost response"):
+            self.invoke(request)
+        checkpoint, etag = self.objects.read(WORKER)
+        del checkpoint["unstarted_limit"]
+        self.objects.write(WORKER, checkpoint, etag)
+        self.responses = [response({"data": {}})]
+        done = self.invoke({"operation": "resume"})
+        self.assertEqual((done["status"], done["spent"]), ("completed", 2))

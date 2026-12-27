@@ -391,9 +391,11 @@ class HostedTests(HostedCase):
             self.assertEqual(list(map(tuple, gaps)), [("100", "missing", last_fetch), ("235", "operator_retired", None)])
         self.responses.clear()
         self.daily_responses()
+        # The catalog lists none of them now, so they fill the job up to its spare requests.
+        self.responses.extend(response(empty_division(i)) for i in range(101, 226))
         recovered = self.invoke({"operation": "resume"})
         self.assertEqual((recovered["job"], recovered["status"], recovered["spent"]),
-                         ("daily-2010-09-28", "completed", 15))
+                         ("daily-2010-09-28", "completed", 140))
         self.assertNotIn("base_age_seconds", recovered)
         self.assertEqual(self.invoke(tomorrow), recovered)
 

@@ -188,6 +188,10 @@ def _resource_key(kind: str, key: str) -> None:
 
 
 class Store:
+    # The hosted worker sets (member limit, today, listed since); see
+    # _refresh_add_unstarted. A local refresh keeps to its dates and catalog.
+    follow_unstarted: tuple[int, str, float] | None = None
+
     def __init__(self, root: Path, base_url: str):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -305,6 +309,40 @@ class Store:
         if resource["status"] == "success":
             # A named refresh is not an explicit retry; keep every server deadline.
             self.conn.execute("UPDATE resources SET status='pending' WHERE kind=? AND key=?", (kind, key))
+
+    def _refresh_add_unstarted(self, job_id: str, limit: int, today: str, listed_since: float) -> None:
+        """Keep asking for divisions between the end of registration and play.
+
+        The catalog drops a division when its registration closes. Its schedule
+        can appear weeks before a game falls in the refreshed dates, so follow it
+        until then: first those with a coming game, soonest first, then those
+        listed since the cutoff that never had a game. They take only the room
+        below limit, because a job that runs out of requests pauses unpublished.
+        """
+        room = limit - self.conn.execute(
+            "SELECT count(*) FROM refresh_job_resources WHERE job_id=?", (job_id,)).fetchone()[0]
+        rows = self.conn.execute(
+            """WITH fixtures(division_id,start_local) AS (
+                   SELECT t.division_id,g.start_local FROM games g JOIN teams t ON t.id=g.home_id
+                   UNION ALL SELECT t.division_id,g.start_local FROM games g JOIN teams t ON t.id=g.away_id),
+               followed(division_id,coming,listed) AS (
+                   SELECT division_id,min(start_local),NULL FROM fixtures
+                   WHERE start_local>=? GROUP BY division_id
+                   UNION ALL
+                   SELECT d.division_id,NULL,max(s.fetched_at)
+                   FROM discoveries d JOIN snapshots s ON s.id=d.snapshot_id
+                   WHERE d.source_kind='catalog' AND d.division_id NOT IN (
+                       SELECT division_id FROM fixtures WHERE division_id IS NOT NULL)
+                   GROUP BY d.division_id HAVING max(s.fetched_at)>=?)
+               SELECT f.division_id FROM followed f
+               JOIN resources r ON r.kind='division' AND r.key=f.division_id
+               WHERE r.status IN ('pending','success') AND NOT EXISTS (
+                   SELECT 1 FROM refresh_job_resources j
+                   WHERE j.job_id=? AND j.kind='division' AND j.key=f.division_id)
+               ORDER BY f.coming IS NULL,f.coming,f.listed DESC,f.division_id LIMIT ?""",
+            (today, listed_since, job_id, max(0, room))).fetchall()
+        for row in rows:
+            self._refresh_add_member(job_id, "division", row[0])
 
     def begin_refresh(self, job_id: str, start: date, end: date, include_catalog: bool, now: float) -> dict:
         if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", job_id):
@@ -681,6 +719,8 @@ class Store:
                 )
                 for ident in discoveries:
                     self._refresh_add_member(refresh_job_id, "division", ident)
+                if attempt["kind"] == "catalog" and self.follow_unstarted is not None:
+                    self._refresh_add_unstarted(refresh_job_id, *self.follow_unstarted)
             return snapshot_id
 
     def fail(self, attempt_id: int, outcome: str, http_status: int | None,
