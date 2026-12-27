@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import resource
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -21,6 +22,14 @@ from scripts.boise_collect.store import Store
 from scripts.boise_collect.tests.test_archive_refresh import empty_division
 from scripts.boise_collect.tests.test_collector import DAY, FixtureServer, response
 from scripts.boise_collect.tests.test_hosted_storage import ClientError, FakeS3
+
+
+def fake_sdk(s3):
+    return {
+        "boto3": SimpleNamespace(client=lambda service, **kwargs: s3),
+        "botocore.config": SimpleNamespace(Config=dict),
+        "botocore.exceptions": SimpleNamespace(ClientError=ClientError),
+    }
 
 
 class Objects:
@@ -296,6 +305,31 @@ class HostedTests(HostedCase):
                     self.events, ["failed", "interrupted"] + ["success"] * 148, strict=True)
             ])
 
+    def test_lambda_pause_and_resume_return_the_process_peak_outside_the_checkpoint(self):
+        self.empty_responses()
+        s3 = FakeS3()
+        s3.stored.update(self.objects.files)
+        s3.stored[ACTIVE] = json.dumps({"generation": self.initial}).encode()
+        s3.stored["settings/collection.json"] = b'{"mode":"manual"}'
+        self.enterContext(patch.dict(sys.modules, fake_sdk(s3)))
+        self.enterContext(patch.dict(os.environ, ARCHIVE_BUCKET="archive", ARCHIVE_SOURCE_REVISION=self.release))
+        self.enterContext(patch.object(hosted, "Path", return_value=self.root / "scratch"))
+        self.enterContext(patch.object(hosted, "HTTPClient", return_value=self))
+        context = SimpleNamespace(get_remaining_time_in_millis=lambda: 900_000)
+        with (patch.object(sys, "platform", "linux"),
+              patch("resource.getrusage", return_value=SimpleNamespace(ru_maxrss=12345)) as usage):
+            paused = hosted.lambda_handler({**self.admit, "budget": 1}, context)
+        usage.assert_called_once_with(resource.RUSAGE_SELF)
+        self.assertEqual((paused["status"], paused["peak_rss_kib"]), ("paused_budget", 12345))
+
+        extension = {"operation": "resume", "job": paused["job"], "request_id": "finish", "additional_budget": 1}
+        with (patch.object(sys, "platform", "darwin"),
+              patch("resource.getrusage", return_value=SimpleNamespace(ru_maxrss=16384 * 1024))):
+            done = hosted.lambda_handler(extension, context)
+        self.assertEqual((done["status"], done["peak_rss_kib"]), ("completed", 16384))
+        self.assertNotIn("peak_rss_kib", json.loads(s3.stored[WORKER]))
+        self.assertNotIn("peak_rss_kib", hosted.lambda_handler({"operation": "status"}, None))
+
     def test_lambda_status_computes_age_without_reading_the_archive(self):
         self.empty_responses()
         done = self.invoke()
@@ -307,12 +341,7 @@ class HostedTests(HostedCase):
 
         s3 = FakeS3()
         s3.stored[WORKER] = json.dumps(self.objects.read(WORKER)[0]).encode()
-        sdk = {
-            "boto3": SimpleNamespace(client=lambda service, **kwargs: s3),
-            "botocore.config": SimpleNamespace(Config=dict),
-            "botocore.exceptions": SimpleNamespace(ClientError=ClientError),
-        }
-        with patch.dict(sys.modules, sdk), patch.dict(os.environ, ARCHIVE_BUCKET="archive"):
+        with patch.dict(sys.modules, fake_sdk(s3)), patch.dict(os.environ, ARCHIVE_BUCKET="archive"):
             with patch.object(hosted.time, "time", return_value=self.now):
                 status = hosted.lambda_handler({"operation": "status"}, None)
             self.assertEqual(status, paused)

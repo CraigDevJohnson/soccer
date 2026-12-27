@@ -57,6 +57,17 @@ class PublicationTests(unittest.TestCase):
     def export(self):
         return export_generation(self.source, self.output, self.release)
 
+    def replace_bundle(self, manifest, baseline, payload, size_change=0):
+        packed = gzip.compress(payload, mtime=0)
+        (manifest.parent / "archive.tar.gz").write_bytes(packed)
+        doc = baseline.copy()
+        del doc["generation"]
+        doc["archive"] = dict(doc["archive"], sha256=hashlib.sha256(packed).hexdigest(),
+                              bytes=len(packed), unpacked_bytes=baseline["archive"]["unpacked_bytes"] + size_change)
+        canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+        doc["generation"] = hashlib.sha256(canonical).hexdigest()
+        manifest.write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+
     def test_restore_preserves_rows_and_only_transfers_archive_files(self):
         (self.source / "local-environment").write_text("private")
         (self.source / "evidence" / ("b" * 64 + ".json")).write_text("orphan")
@@ -127,19 +138,29 @@ class PublicationTests(unittest.TestCase):
                        original + b"extra")
         for payload in bad_layouts:
             with self.subTest(header=payload[:16]):
-                packed = gzip.compress(payload, mtime=0)
-                bundle.write_bytes(packed)
-                doc = baseline.copy()
-                del doc["generation"]
-                doc["archive"] = dict(doc["archive"], sha256=hashlib.sha256(packed).hexdigest(),
-                                      bytes=len(packed))
-                canonical = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
-                doc["generation"] = hashlib.sha256(canonical).hexdigest()
-                manifest.write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
+                self.replace_bundle(manifest, baseline, payload)
                 dest = self.root / "restored"
                 with self.assertRaises(ValueError):
                     restore_generation(manifest, dest)
                 self.assertFalse(dest.exists())
+
+    def test_restore_checks_the_entire_evidence_index(self):
+        manifest = self.export()
+        baseline = json.loads(manifest.read_bytes())
+        bundle = manifest.parent / "archive.tar.gz"
+        original = gzip.decompress(bundle.read_bytes())
+        with tarfile.open(bundle, "r:gz") as archive:
+            entry = archive.getmember("evidence.sha256")
+            with archive.extractfile(entry) as stream:
+                line = stream.read()
+        for index in (line[:-1], line + b"\n", line[::-1]):
+            with self.subTest(size=len(index)):
+                entry.size = len(index)
+                payload = (original[:entry.offset] + entry.tobuf(format=tarfile.USTAR_FORMAT)
+                           + index.ljust(512, b"\0") + original[entry.offset_data + 512:])
+                self.replace_bundle(manifest, baseline, payload, len(index) - len(line))
+                with self.assertRaisesRegex(ValueError, "evidence index differs"):
+                    verify_generation(manifest)
 
     def test_matching_private_file_hash_does_not_bypass_evidence_sanitization(self):
         path, = (self.source / "evidence").iterdir()

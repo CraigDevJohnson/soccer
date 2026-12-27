@@ -59,23 +59,58 @@ def _year(game: dict) -> str:
         return "unknown"
 
 
-def _check_evidence(root: Path, snapshots: list[dict]) -> tuple[dict, dict[int, dict]]:
+def _game_inventory(connection: sqlite3.Connection) -> dict:
+    """Count every game ever observed, including games missing from the latest listings."""
+    states = defaultdict(Counter)
+    teams = defaultdict(set)
+    first = last = None
+    for (data,) in connection.execute("SELECT data_json FROM games"):
+        game = _json(data)
+        year = _year(game)
+        states[year][_game_state(game)] += 1
+        teams[year].update(game[side] for side in ("home_id", "away_id") if game.get(side))
+        if year != "unknown":
+            day = game["start_local"][:10]
+            first = day if first is None else min(first, day)
+            last = day if last is None else max(last, day)
+    return {
+        "unique_games": sum(counts.total() for counts in states.values()),
+        "earliest_observed_game_date": first,
+        "latest_observed_game_date": last,
+        "by_year": [
+            {"year": year, "unique_games": counts.total(), "scored_games": counts["scored"],
+             "unscored_games": counts["unscored"], "unclassified_games": counts["unclassified"],
+             "unique_teams": len(teams[year])}
+            for year, counts in sorted(states.items())
+        ],
+    }
+
+
+def _check_evidence(root: Path, connection: sqlite3.Connection,
+                    latest: dict[int, dict]) -> tuple[dict, dict[int, dict], list[dict]]:
+    checked = 0
     issues = []
     documents = {}
-    for snapshot in snapshots:
+    source_warnings = []
+    for snapshot in connection.execute(
+            "SELECT id,kind,key,evidence_path,evidence_sha256,warnings_json FROM snapshots ORDER BY id"):
+        checked += 1
+        if warnings := _json(snapshot["warnings_json"], []):
+            source_warnings.append({"snapshot_id": snapshot["id"], "kind": snapshot["kind"],
+                                    "key": snapshot["key"], "warnings": warnings})
         relative = snapshot["evidence_path"]
         result = verify_evidence(root, relative, snapshot["evidence_sha256"])
         if isinstance(result, str):
             issues.append({"snapshot_id": snapshot["id"], "kind": snapshot["kind"],
                            "key": snapshot["key"], "path": relative, "problem": result})
-        else:
+        elif snapshot["id"] in latest:
             documents[snapshot["id"]] = result.document
     return {
-        "snapshots_checked": len(snapshots),
-        "verified_snapshots": len(documents),
+        "snapshots_checked": checked,
+        "verified_snapshots": checked - len(issues),
         "complete": not issues,
         "issues": issues,
-    }, documents
+    }, documents, source_warnings
 
 
 def _coverage(intervals: list[dict], resources: list[dict], documents: dict, snapshot_map: dict, observations: dict) -> dict:
@@ -307,7 +342,7 @@ def _division_label(division: dict, evidence: dict | None) -> dict:
 
 
 def _discovery_coverage(resources: list[dict], observations: dict[int, list[dict]],
-                        documents: dict[int, dict], discoveries: list[dict]) -> dict:
+                        documents: dict[int, dict], recorded: set[tuple[int, str]]) -> dict:
     """Check that visible game participants have evidenced discovery paths.
 
     Another endpoint's latest valid snapshot can fill missing team metadata,
@@ -316,7 +351,6 @@ def _discovery_coverage(resources: list[dict], observations: dict[int, list[dict
     latest = {r["last_success_snapshot_id"]: r for r in resources
               if r["last_success_snapshot_id"] is not None}
     resource_map = {(r["kind"], r["key"]): r for r in resources}
-    recorded = {(r["snapshot_id"], r["division_id"]) for r in discoveries}
     mappings = defaultdict(lambda: defaultdict(list))
     participants = defaultdict(list)
     for snapshot_id, resource in latest.items():
@@ -392,29 +426,37 @@ def build_report(root: Path, now: float | None = None) -> dict:
         connection.execute("PRAGMA query_only = ON")
         connection.execute("BEGIN")
 
-        def rows(table: str) -> list[dict]:
-            return [dict(row) for row in connection.execute(f"SELECT * FROM {table}")]
+        intervals = [dict(r) for r in connection.execute("SELECT * FROM intervals ORDER BY start_day,end_day")]
+        resources = [dict(r) for r in connection.execute("SELECT * FROM resources ORDER BY kind,key")]
+        attempt_outcomes = dict(connection.execute("SELECT outcome,count(*) FROM attempts GROUP BY outcome ORDER BY outcome"))
+        discovery_count = connection.execute("SELECT count(*) FROM discoveries").fetchone()[0]
+        game_inventory = _game_inventory(connection)
 
-        intervals = sorted(rows("intervals"), key=lambda r: (r["start_day"], r["end_day"]))
-        resources = sorted(rows("resources"), key=lambda r: (r["kind"], r["key"]))
-        attempts = rows("attempts")
-        snapshots = rows("snapshots")
-        snapshot_map = {s["id"]: s for s in snapshots}
-        evidence, documents = _check_evidence(root, snapshots)
+        # A failed refresh still has a last success. Use that pointer regardless of the current status.
+        latest = "SELECT last_success_snapshot_id FROM resources"
+        snapshot_map = {r["id"]: dict(r) for r in connection.execute(
+            f"SELECT id,kind,key,fetched_at FROM snapshots WHERE id IN ({latest})")}
+        evidence, documents, source_warnings = _check_evidence(root, connection, snapshot_map)
         observations = defaultdict(list)
-        for row in rows("game_observations"):
-            observations[row["snapshot_id"]].append(_json(row["data_json"]))
+        for snapshot_id, data in connection.execute(
+                f"SELECT snapshot_id,data_json FROM game_observations WHERE snapshot_id IN ({latest}) "
+                "ORDER BY snapshot_id,rowid"):
+            observations[snapshot_id].append(_json(data))
         official = defaultdict(list)
-        for row in rows("standings"):
-            official[row["snapshot_id"]].append(row)
-        divisions = [_json(row["data_json"]) for row in rows("divisions")]
-        teams = [_json(row["data_json"]) for row in rows("teams")]
-        games = [_json(row["data_json"]) for row in rows("games")]
-        meta = {row["key"]: row["value"] for row in rows("meta")}
-        seasons = [_json(row["data_json"]) for row in rows("seasons")]
-        definitions = rows("division_definitions")
-        leaders = rows("player_leaders")
-        discoveries = rows("discoveries")
+        for row in connection.execute(
+                "SELECT snapshot_id,team_id,position,games_played,wins,losses,ties,goals_for,goals_against,points "
+                f"FROM standings WHERE snapshot_id IN ({latest})"):
+            official[row["snapshot_id"]].append(dict(row))
+        recorded = {(sid, division_id) for sid, division_id in connection.execute(
+            f"SELECT snapshot_id,division_id FROM discoveries WHERE snapshot_id IN ({latest})")}
+        leader_count = connection.execute(
+            f"SELECT count(*) FROM player_leaders WHERE snapshot_id IN ({latest})").fetchone()[0]
+
+        divisions = [_json(row[0]) for row in connection.execute("SELECT data_json FROM divisions")]
+        team_count = connection.execute("SELECT count(*) FROM teams").fetchone()[0]
+        season_count = connection.execute("SELECT count(*) FROM seasons").fetchone()[0]
+        definition_count = connection.execute("SELECT count(*) FROM division_definitions").fetchone()[0]
+        meta = dict(connection.execute("SELECT key,value FROM meta"))
     finally:
         connection.close()
 
@@ -453,21 +495,13 @@ def build_report(root: Path, now: float | None = None) -> dict:
     for group in season_groups.values():
         season_inventory.append({"season_id": group["season_id"], "season_number": group["season_number"], "division_ids": group["division_ids"], "divisions": len(group["division_ids"]), "unique_games": len(group["game_ids"]), "teams_in_standings": len(group["team_ids"]), "game_years": sorted(group["game_years"])})
     season_inventory.sort(key=lambda row: (str(row["season_id"] or ""), str(row["season_number"] or "")))
-    years = defaultdict(list)
-    for game in games:
-        years[_year(game)].append(game)
-    year_inventory = []
-    for year, year_games in sorted(years.items()):
-        states = Counter(_game_state(game) for game in year_games)
-        year_inventory.append({"year": year, "unique_games": len(year_games), "scored_games": states["scored"], "unscored_games": states["unscored"], "unclassified_games": states["unclassified"], "unique_teams": len({g[side] for g in year_games for side in ("home_id", "away_id") if g.get(side)}), "division_ids": [d["division_id"] for d in division_inventory if year in d["game_years"]]})
+    for year in game_inventory["by_year"]:
+        year["division_ids"] = [d["division_id"] for d in division_inventory if year["year"] in d["game_years"]]
     coverage = _coverage(intervals, resources, documents, snapshot_map, observations)
     unresolved = [{k: r[k] for k in ("kind", "key", "status", "attempts", "last_attempt_at", "last_success_at", "last_success_snapshot_id", "next_attempt_at", "last_error", "http_status")} for r in resources if r["status"] != "success"]
-    observed_dates = sorted(g["start_local"][:10] for g in games if _year(g) != "unknown")
     conflicts = _conflicts(resources, observations, snapshot_map)
-    discovery_coverage = _discovery_coverage(resources, observations, documents, discoveries)
-    source_warnings = [{"snapshot_id": s["id"], "kind": s["kind"], "key": s["key"], "warnings": _json(s["warnings_json"], [])} for s in snapshots if _json(s["warnings_json"], [])]
+    discovery_coverage = _discovery_coverage(resources, observations, documents, recorded)
     discrepancies = [{"division_id": audit["division_id"], "team_id": team["team_id"], **difference} for audit in audits for team in audit["teams"] for difference in team["discrepancies"]]
-    latest_ids = {r["last_success_snapshot_id"] for r in resources if r["last_success_snapshot_id"] is not None}
     return {
         "report_version": 1, "generated_at": _iso(now), "facility_id": 4,
         "source_base_url": meta.get("base_url"), "all_time_complete": False,
@@ -476,18 +510,16 @@ def build_report(root: Path, now: float | None = None) -> dict:
         "discovery_coverage": discovery_coverage,
         "ledger": {
             "resource_count": len(resources), "resource_states": dict(sorted(Counter(r["status"] for r in resources).items())),
-            "attempt_count": len(attempts), "attempt_outcomes": dict(sorted(Counter(a["outcome"] for a in attempts).items())),
+            "attempt_count": sum(attempt_outcomes.values()), "attempt_outcomes": attempt_outcomes,
             "unresolved_resources": unresolved, "stale_resources": [r for r in unresolved if r["last_success_snapshot_id"] is not None],
             "next_request_at": float(meta.get("next_request_at", "0")),
-            "discovery_references": len(discoveries),
+            "discovery_references": discovery_count,
         },
         "inventory": {
-            "divisions": len(divisions), "division_definitions": len(definitions), "source_seasons": len(seasons),
-            "teams": len(teams), "unique_games": len(games), "snapshots": len(snapshots),
-            "latest_player_leader_entries": sum(row["snapshot_id"] in latest_ids for row in leaders),
-            "earliest_observed_game_date": observed_dates[0] if observed_dates else None,
-            "latest_observed_game_date": observed_dates[-1] if observed_dates else None,
-            "by_year": year_inventory, "by_source_season": season_inventory, "by_division": division_inventory,
+            "divisions": len(divisions), "division_definitions": definition_count, "source_seasons": season_count,
+            "teams": team_count, "snapshots": evidence["snapshots_checked"],
+            "latest_player_leader_entries": leader_count,
+            **game_inventory, "by_source_season": season_inventory, "by_division": division_inventory,
         },
         "evidence": evidence, "division_audits": audits,
         "discrepancies": discrepancies, "source_conflicts": conflicts,

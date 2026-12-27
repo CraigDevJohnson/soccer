@@ -153,11 +153,15 @@ The archive preserves public Boise game schedules, registrations, official stand
 
 The [collector](docs/operations/boise-collector.md) keeps SQLite, sanitized source evidence and coverage reports. The [local explorer](docs/operations/boise-explorer.md) browses the dataset on loopback. Its team filter finds games by either participant ID even when the league omits the registration details. Adding an opponent ID compares two registrations and summarizes their meetings from the reported scores. Games can be exported to CSV one page at a time or as every match for the filters. The collector runs on Python 3.11 or newer with the standard library. The [Bruno requests](docs/research/bruno-collector-bridge.md#manual-checks) remain available for manual checks.
 
-Explorer Coverage checks the last successful snapshot for each source and lists failed checks separately from files skipped at its 16 MiB read limit. The saved coverage report gives the dated result for the whole archive. The explorer, report and archive publisher share the same evidence path, SHA-256 and JSON object checks. Publication also enforces its 64 MiB limit and checks the fields each source may retain.
+Explorer Coverage checks the last successful snapshot for each source and lists failed checks separately from files skipped at its 16 MiB read limit. The explorer, report and archive publisher share the same evidence path, SHA-256 and JSON object checks. Publication also enforces its 64 MiB limit and checks the fields each source may retain.
+
+The saved coverage report checks every snapshot and includes earlier warnings and evidence failures. For comparisons it keeps the response, game observations and standings from each source's last successful snapshot in memory. A failed refresh leaves that snapshot in use and marks it stale. The inventory still counts every game ever observed.
 
 The [migration runbook](docs/operations/archive-migration.md) covers portable generations and the separate private AWS worker. Each import verifies a complete restore. A protected GitHub Actions workflow can admit a bounded refresh, inspect its status, resume its remaining work or retire it with its accepted observations and gaps. The scheduler starts disabled and the worker checks collection permission before contacting the league. After the approved bootstrap, merged archive infrastructure changes go to dev first and require approval for production. Each environment’s committed image digest selects its worker, including replacements. During cutover, dev rehearses the import with collection off and production receives the first live observations. The Lobby archive workspace remains a later delivery.
 
 Each new scheduled refresh has [150 attempts](docs/operations/archive-migration.md#check-a-daily-refresh). One catalog, 14 Boise dates and 125 divisions use 140. Retries and interrupted requests count against the same budget. Manual jobs still start with at most 100 attempts. If work remains at the limit, the job pauses and reports the age of its last verified archive. Later dates queue until the job finishes or an operator retires it.
+
+The worker returns its [peak resident memory](docs/operations/archive-migration.md#check-worker-memory) in `peak_rss_kib` with each job result.
 
 ### What the archive shows
 

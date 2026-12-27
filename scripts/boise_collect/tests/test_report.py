@@ -1,9 +1,11 @@
 """Offline report checks at the persisted SQLite/evidence boundary."""
 
 from datetime import date
+import hashlib
 import json
 from pathlib import Path
 import tempfile
+import tracemalloc
 import unittest
 
 from scripts.boise_collect.model import Parsed, parse_response
@@ -273,19 +275,90 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["source_conflicts"], [])
         self.assertEqual(report["division_audits"][0]["teams"][0]["derived_from_numeric_scores"]["goals_for"], 3)
 
+    def test_repeat_fetches_do_not_multiply_report_memory(self):
+        self.discover("10")
+        sample = division(games=[game(str(100 + i)) for i in range(24)],
+                          standings=[standing(str(i + 1)) for i in range(12)])
+        sample.leaders = [{"division_id": "10", "team_id": "1", "player_id": str(i + 1)} for i in range(12)]
+
+        def peak():
+            tracemalloc.reset_peak()
+            before = tracemalloc.get_traced_memory()[0]
+            self.report()
+            return tracemalloc.get_traced_memory()[1] - before
+
+        self.succeed("division", "10", sample)
+        self.report()  # Exclude one-time imports from the comparison.
+        if not tracemalloc.is_tracing():
+            tracemalloc.start()
+            self.addCleanup(tracemalloc.stop)
+        first = peak()
+        for _ in range(31):
+            self.succeed("division", "10", sample)
+        self.assertLess(peak(), 2 * first)
+        report = self.report()
+        self.assertEqual(report["inventory"]["latest_player_leader_entries"], 12)
+        self.assertEqual(report["ledger"]["attempt_outcomes"], {"success": 33})
+        self.assertEqual(report["ledger"]["discovery_references"], 33)
+        self.assertEqual(report["evidence"], {
+            "snapshots_checked": 33, "verified_snapshots": 33, "complete": True, "issues": [],
+        })
+
+    def test_old_evidence_failures_and_warnings_survive_a_successful_refresh(self):
+        self.store.queue_interval(date(2010, 10, 1), date(2010, 10, 1))
+        for i in range(4):
+            self.succeed("day", "2010-10-01", Parsed(evidence={"data": {str(i + 1): []}},
+                                                     warnings=["early warning"] if i == 1 else []))
+        paths = [row[0] for row in self.store.conn.execute("SELECT evidence_path FROM snapshots ORDER BY id")]
+        (self.root / paths[0]).unlink()
+        (self.root / paths[1]).write_bytes(b"{}")
+        raw = b"{"
+        digest = hashlib.sha256(raw).hexdigest()
+        paths[2] = f"evidence/{digest}.json"
+        (self.root / paths[2]).write_bytes(raw)
+        with self.store.conn:
+            self.store.conn.execute("UPDATE snapshots SET evidence_path=?,evidence_sha256=? WHERE id=3",
+                                    (paths[2], digest))
+        report = self.report()
+        self.assertEqual(report["evidence"], {
+            "snapshots_checked": 4, "verified_snapshots": 1, "complete": False,
+            "issues": [{"snapshot_id": i + 1, "kind": "day", "key": "2010-10-01",
+                        "path": paths[i], "problem": problem}
+                       for i, problem in enumerate(("missing_file", "hash_mismatch", "invalid_json"))],
+        })
+        self.assertEqual(report["source_warnings"], [
+            {"snapshot_id": 2, "kind": "day", "key": "2010-10-01", "warnings": ["early warning"]},
+        ])
+        self.assertTrue(report["coverage"]["all_dates_evidenced"])
+        self.assertFalse(report["inventory_complete_for_declared_interval"])
+
     def test_failed_refresh_preserves_previous_audit_and_marks_stale(self):
         self.discover("10")
-        snapshot = self.succeed("division", "10", division())
+        old = division(games=[game("101", "2009-10-01T09:00:00"), game()])
+        old.warnings = ["early warning"]
+        old.leaders = [{"division_id": "10", "team_id": "1", "player_id": "12"}]
+        self.succeed("division", "10", old)
+        current = division(games=[game(score=(3, 1))], standings=[standing(gf=3, points=13)])
+        snapshot = self.succeed("division", "10", current)
         self.store.requeue("division", "10")
         attempt = self.store.start_attempt("division", "10", 1030)
         self.store.fail(attempt, "failed", 503, "http_503", "b" * 64, 3000, 1031)
-        report = self.report()
+        output = self.root / "reports"
+        report = write_report(self.root, output, now=2000)
         audit = report["division_audits"][0]
         self.assertTrue(audit["stale_after_refresh_failure"])
         self.assertEqual(audit["snapshot_id"], snapshot)
         self.assertEqual(audit["games"], 1)
+        self.assertEqual(audit["teams"][0]["official"]["goals_for"], 3)
+        self.assertEqual(report["inventory"]["latest_player_leader_entries"], 0)
+        self.assertEqual(report["inventory"]["unique_games"], 2)
         self.assertEqual(len(report["ledger"]["stale_resources"]), 1)
         self.assertFalse(report["inventory_complete_for_declared_interval"])
+        # Frozen with the writer at 069c57e, including the superseded game and warning.
+        self.assertEqual(hashlib.sha256((output / "coverage.json").read_bytes()).hexdigest(),
+                         "87005b247ffb851cdfb808a433422efb327f148038127f240cb78c7b3508ae95")
+        self.assertEqual(hashlib.sha256((output / "coverage.md").read_bytes()).hexdigest(),
+                         "d5d11814cb27828c8f171abdfc7967d7d26f922268f2156d9bcfbcc47c7a9adb")
 
     def test_official_double_loss_is_retained_while_numeric_draw_differs(self):
         self.discover("10")
