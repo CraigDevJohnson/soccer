@@ -8,8 +8,10 @@ from datetime import date, datetime, timedelta
 import json
 import os
 import re
+import resource
 import shutil
 from pathlib import Path
+import sys
 import time
 
 from . import last_known
@@ -521,7 +523,9 @@ def lambda_handler(event, context):
         shutil.rmtree(folder)
     folder.mkdir(mode=0o700)
     try:
-        return run(event, objects, Generations(objects, folder, os.environ["ARCHIVE_SOURCE_REVISION"]),
-                   HTTPClient(ORIGIN, REQUEST_TIMEOUT), lambda: context.get_remaining_time_in_millis() / 1000)
+        result = run(event, objects, Generations(objects, folder, os.environ["ARCHIVE_SOURCE_REVISION"]),
+                     HTTPClient(ORIGIN, REQUEST_TIMEOUT), lambda: context.get_remaining_time_in_millis() / 1000)
     finally:
         shutil.rmtree(folder)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return {**result, "peak_rss_kib": peak // 1024 if sys.platform == "darwin" else peak}

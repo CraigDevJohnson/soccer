@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import fcntl
 import gzip
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -121,12 +122,13 @@ def _database_summary(db) -> dict:
     }
 
 
-def _references(db) -> list:
-    refs = db.execute("SELECT DISTINCT evidence_path,evidence_sha256,kind,key FROM snapshots ORDER BY 1,3,4").fetchall()
-    for name, digest, _, _ in refs:
+def _references(db):
+    """Yield each file once, with its distinct sources in index order."""
+    rows = db.execute("SELECT DISTINCT evidence_path,evidence_sha256,kind,key FROM snapshots ORDER BY 1,3,4")
+    for (name, digest), sources in groupby(rows, key=lambda row: row[:2]):
         if not isinstance(digest, str) or not HEX.fullmatch(digest) or name != f"evidence/{digest}.json":
             raise ValueError("invalid snapshot evidence reference")
-    return refs
+        yield name, digest, sources
 
 
 def _new_file(path):
@@ -150,13 +152,12 @@ def _freeze(source, root):
         with closing(_open_db(source)) as original:
             original.execute("BEGIN")
             summary = _database_summary(original)
-            refs = _references(original)
             with _new_file(root / DATABASE):
                 pass
             with closing(sqlite3.connect(root / DATABASE)) as backup:
                 original.backup(backup)
-        for name in sorted({ref[0] for ref in refs}):
-            _copy(source / name, root / name)
+            for name, _, _ in _references(original):
+                _copy(source / name, root / name)
         for name in REPORTS:
             _copy(source / name, root / name)
     return summary
@@ -185,44 +186,46 @@ def _verified_report(root, expected_json_hash):
     return report
 
 
+def _evidence_summary(root, db, index):
+    count = 0
+    evidence_bytes = 0
+    for name, digest, sources in _references(db):
+        # The wire body limit is 8 MiB; JSON escaping can expand one byte to six.
+        result = verify_evidence(root, name, digest, max_bytes=64 * 1024**2)
+        if not isinstance(result, VerifiedEvidence):
+            raise ValueError(f"snapshot evidence failed verification: {result}")
+        document = result.document
+        evidence_bytes += result.byte_count
+        count += 1
+        line = f"{digest}  {name}\n".encode()
+        if index.writable():
+            index.write(line)
+        elif index.read(len(line)) != line:
+            raise ValueError("evidence index differs from snapshot references")
+        for _, _, kind, key in sources:
+            # The collector stores the catalog's rows in a facility-stamped wrapper.
+            wire = document.get("upcoming_leagues") if kind == "catalog" else document
+            if parse_response(kind, key, wire).evidence != document:
+                raise ValueError("snapshot evidence contains fields outside the collector's retention contract")
+    if index.readable() and index.read(1):
+        raise ValueError("evidence index differs from snapshot references")
+    with os.scandir(root / "evidence") as files:
+        if count != sum(1 for _ in files):
+            raise ValueError("archive contains unreferenced evidence")
+    return {"evidence_count": count, "evidence_bytes": evidence_bytes}
+
+
 def _inventory(root, *, write_index=False):
     with closing(_open_db(root)) as db:
         summary = _database_summary(db)
-        refs = _references(db)
-    index_lines = []
-    evidence_bytes = 0
-    last_name = None
-    for name, digest, kind, key in refs:
-        if name != last_name:
-            # The wire body limit is 8 MiB; JSON escaping can expand one byte to six.
-            result = verify_evidence(root, name, digest, max_bytes=64 * 1024**2)
-            if not isinstance(result, VerifiedEvidence):
-                raise ValueError(f"snapshot evidence failed verification: {result}")
-            document = result.document
-            evidence_bytes += result.byte_count
-            index_lines.append(f"{digest}  {name}\n")
-            last_name = name
-        # The collector stores the catalog's rows in a facility-stamped wrapper.
-        wire = document.get("upcoming_leagues") if kind == "catalog" else document
-        if parse_response(kind, key, wire).evidence != document:
-            raise ValueError("snapshot evidence contains fields outside the collector's retention contract")
-    if len(index_lines) != len(list((root / "evidence").iterdir())):
-        raise ValueError("archive contains unreferenced evidence")
-    index = "".join(index_lines).encode()
-    if write_index:
-        with _new_file(root / INDEX) as handle:
-            handle.write(index)
-    elif _regular(root / INDEX).read_bytes() != index:
-        raise ValueError("evidence index differs from snapshot references")
-
+        with (_new_file(root / INDEX) if write_index else _regular(root / INDEX).open("rb")) as index:
+            summary.update(_evidence_summary(root, db, index))
     summary["files"] = {name: _hash_file(root / name) for name in CORE}
     report = _verified_report(root, summary["files"][REPORTS[0]]["sha256"])
     summary["coverage"] = {key: report["coverage"][key] for key in (
         "start_day", "end_day", "requested_dates", "dates_with_verified_evidence", "all_dates_checked",
         "all_dates_evidenced", "all_time_complete", "retention_boundary")}
     summary["interval_complete"] = report["inventory_complete_for_declared_interval"]
-    summary["evidence_count"] = len(index_lines)
-    summary["evidence_bytes"] = evidence_bytes
     return summary
 
 
@@ -367,6 +370,7 @@ def _unpack(manifest_path, root):
             raise ValueError("unexpected data after the last archive member")
     if not set(CORE).issubset(seen) or size != archive["unpacked_bytes"] or len(seen) != archive["files"]:
         raise ValueError("incomplete archive contents")
+    del seen
     observed = _inventory(root)
     expected = {k: v for k, v in doc.items() if k not in {"format_version", "generation", "collector_release", "archive"}}
     if canonical(observed) != canonical(expected):

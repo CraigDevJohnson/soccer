@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-27
+
+- The Boise archive worker checks every snapshot and releases older responses as it goes. The same data and timestamp still produce identical coverage files. Job results now include the worker's peak resident memory in KiB.
+
 ## 2026-12-25
 
 - A Member link holds ten Remembered teams, up from five ([the-lobby#343](https://github.com/CraigDevJohnson/the-lobby/issues/343)). Each keeps up to two Team IDs, so `POST /feeds`, `POST /calendar` and `POST /events` now take 20 Team IDs. `GET /schedule` and Session links stay at ten.
