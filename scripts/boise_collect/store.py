@@ -316,31 +316,45 @@ class Store:
         The catalog drops a division when its registration closes. Its schedule
         can appear weeks before a game falls in the refreshed dates, so follow it
         until then: first those with a coming game, soonest first, then those
-        listed since the cutoff that never had a game. They take only the room
+        listed since the cutoff that never started to play. They take only the room
         below limit, because a job that runs out of requests pauses unpublished.
         """
         room = limit - self.conn.execute(
             "SELECT count(*) FROM refresh_job_resources WHERE job_id=?", (job_id,)).fetchone()[0]
         rows = self.conn.execute(
-            """WITH fixtures(division_id,start_local) AS (
-                   SELECT t.division_id,g.start_local FROM games g JOIN teams t ON t.id=g.home_id
-                   UNION ALL SELECT t.division_id,g.start_local FROM games g JOIN teams t ON t.id=g.away_id),
+            # Only the newest list of a division counts, as in last_known: the games
+            # table also keeps games that the league has since taken off.
+            """WITH listed_games AS MATERIALIZED (
+                   SELECT r.key,json_extract(o.data_json,'$.start_local') AS start_local,
+                          json_extract(o.data_json,'$.home_id') AS home_id,
+                          json_extract(o.data_json,'$.away_id') AS away_id
+                   FROM resources r JOIN game_observations o ON o.snapshot_id=r.last_success_snapshot_id
+                   WHERE r.kind='division' AND json_extract(o.data_json,'$.start_local')>=:today),
+               coming(division_id,start_local) AS (
+                   SELECT key,start_local FROM listed_games
+                   UNION ALL SELECT t.division_id,l.start_local FROM listed_games l JOIN teams t ON t.id=l.home_id
+                   UNION ALL SELECT t.division_id,l.start_local FROM listed_games l JOIN teams t ON t.id=l.away_id),
+               started(division_id) AS (
+                   SELECT t.division_id FROM games g JOIN teams t ON t.id=g.home_id
+                   WHERE g.start_local<:today AND t.division_id IS NOT NULL
+                   UNION SELECT t.division_id FROM games g JOIN teams t ON t.id=g.away_id
+                   WHERE g.start_local<:today AND t.division_id IS NOT NULL),
                followed(division_id,coming,listed) AS (
-                   SELECT division_id,min(start_local),NULL FROM fixtures
-                   WHERE start_local>=? GROUP BY division_id
+                   SELECT division_id,min(start_local),NULL FROM coming
+                   WHERE division_id IS NOT NULL GROUP BY division_id
                    UNION ALL
                    SELECT d.division_id,NULL,max(s.fetched_at)
                    FROM discoveries d JOIN snapshots s ON s.id=d.snapshot_id
-                   WHERE d.source_kind='catalog' AND d.division_id NOT IN (
-                       SELECT division_id FROM fixtures WHERE division_id IS NOT NULL)
-                   GROUP BY d.division_id HAVING max(s.fetched_at)>=?)
+                   WHERE d.source_kind='catalog' AND d.division_id NOT IN (SELECT division_id FROM started)
+                     AND d.division_id NOT IN (SELECT division_id FROM coming WHERE division_id IS NOT NULL)
+                   GROUP BY d.division_id HAVING max(s.fetched_at)>=:since)
                SELECT f.division_id FROM followed f
                JOIN resources r ON r.kind='division' AND r.key=f.division_id
                WHERE r.status IN ('pending','success') AND NOT EXISTS (
                    SELECT 1 FROM refresh_job_resources j
-                   WHERE j.job_id=? AND j.kind='division' AND j.key=f.division_id)
-               ORDER BY f.coming IS NULL,f.coming,f.listed DESC,f.division_id LIMIT ?""",
-            (today, listed_since, job_id, max(0, room))).fetchall()
+                   WHERE j.job_id=:job AND j.kind='division' AND j.key=f.division_id)
+               ORDER BY f.coming IS NULL,f.coming,f.listed DESC,f.division_id LIMIT :room""",
+            {"today": today, "since": listed_since, "job": job_id, "room": max(0, room)}).fetchall()
         for row in rows:
             self._refresh_add_member(job_id, "division", row[0])
 
