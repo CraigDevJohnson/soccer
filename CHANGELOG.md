@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-27
 
+- The Boise archive's hosted jobs keep asking for a division after its registration closes, until it starts to play or six weeks pass with no schedule. Before, a schedule posted in that time reached the last known games only on the morning of the first game. These divisions use only spare requests, so a job's limit does not change. It takes effect with the next worker image.
 - The Boise archive worker checks every snapshot and releases older responses as it goes. The same data and timestamp still produce identical coverage files. Job results now include the worker's peak resident memory in KiB.
 
 ## 2026-12-25
