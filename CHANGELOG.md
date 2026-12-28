@@ -4,6 +4,10 @@ What changed in the Let's Plan Soccer backend, newest first. There are no
 releases: a merge to `main` deploys, so changes are listed under the day they
 merged. Dependency updates are left out.
 
+## 2026-12-28
+
+- The dev Boise archive worker moves to the image built from `main` at `3019677`. It is the first with bounded memory and with the rule that follows divisions between registration and their first game. Dev stays off. Production keeps its image until it gets the same one.
+
 ## 2026-12-27
 
 - With `"google_events": true`, `POST /feeds` returns a Google Calendar event body for each game in a Member link's calendar without asking the league again ([the-lobby#420](https://github.com/CraigDevJohnson/the-lobby/issues/420)).
