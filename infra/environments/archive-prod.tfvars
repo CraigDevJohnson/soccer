@@ -1,3 +1,3 @@
 account_id       = "793680745829"
 site_environment = "prod"
-image_digest     = "sha256:ddfc66a7cf3443225ae5cb22515631477b5e2cac847c58b70fbd71668ff9ef67"
+image_digest     = "sha256:9d4c1a27447bc039b58714999d75adf172319dec13de9775d278387f327b3790"
