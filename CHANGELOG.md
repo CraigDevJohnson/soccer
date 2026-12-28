@@ -6,6 +6,7 @@ merged. Dependency updates are left out.
 
 ## 2026-12-28
 
+- The production Boise archive worker moves to the image dev runs, built from `main` at `3019677`. From the next daily run it holds less of the archive in memory and follows divisions between registration and their first game. Craig approves the production apply. The daily schedule does not change.
 - The dev Boise archive worker moves to the image built from `main` at `3019677`. It is the first with bounded memory and with the rule that follows divisions between registration and their first game. Dev stays off. Production keeps its image until it gets the same one.
 
 ## 2026-12-27
