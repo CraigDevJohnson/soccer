@@ -327,9 +327,9 @@ func (h *Handler) readChoice(w http.ResponseWriter, r *http.Request) (schedule.S
 	}, true
 }
 
-// POST /calendar: the chosen games as a file to download. Like POST /events
-// it takes schedule.MaxMemberTeams, because the site's daily update asks for
-// every Team ID of a Member.
+// POST /calendar returns the chosen games as a file. Like POST /events, it
+// accepts up to schedule.MaxMemberTeams Team IDs. The site limits downloads
+// and Add to ten Teams. Daily updates use POST /feeds.
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	sel, ok := h.readChoice(w, r)
 	if !ok {
