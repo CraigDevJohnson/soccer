@@ -48,7 +48,7 @@ Only `GET /teams/{teamID}` includes a game's `result`. For the ROVERS game above
 
 `since` is the `as_of` of the schedule the person ticked from, so a game that starts while the page is open stays ticked; without it the default is judged from the moment of the request.
 
-A person picks at most ten Teams, so `GET /schedule` and a Session link take ten different Team IDs, and a link is checked when it is made and each time it is read. `POST /calendar` and `POST /events` take 20, the most a Member link can hold, because the site's daily update sends them every Team ID of a Member. The site keeps a person's own download or Add to ten. Above a limit the answer is `invalid_team_id`, or `invalid_link` for a link that is read, and the league is not asked.
+A person picks at most ten Teams, so `GET /schedule` and a Session link take ten different Team IDs, and a link is checked when it is made and each time it is read. The backend accepts up to 20 Team IDs on `POST /calendar` and `POST /events`. The site limits a download or an Add to ten Teams. Daily updates and [Member links](#member-links) use `POST /feeds` for up to ten Remembered teams, each with one or two Team IDs. Above a limit the answer is `invalid_team_id`, or `invalid_link` for a link that is read, and the league is not asked.
 
 A Session link's token carries that choice and the moment it was made, so nothing about a Visitor is stored. Games starting after that moment are in unless excluded, so games the league posts later join the link by themselves.
 
@@ -134,7 +134,9 @@ Each fetch reads every Team afresh, and a Team the follow check has read is not 
 
 The calendar, named "Let's Plan Soccer", holds every game, played and remaining, of every Team ID, titled as a Session link's are. It fails as a Session link does: a 503 when the league fails for any Team, and an empty calendar when the list is empty or the league knows none of its Team IDs. When a Remembered team's Session is over and there was no Team to follow, its newest Team ID gets the end-of-Session notice, worded for a Member: next Session's Team, picked on `/soccer?after=…`, joins this same calendar. A Remembered team's older Team ID is the Session before, so it never gets the notice or goes in `after`.
 
-The site also sends `POST /feeds`, and then `POST /calendar` with `since` set to now, once a day for each Member who turned on the daily iCloud update, which adds new games to their iCloud calendar ([the-lobby#103](https://github.com/CraigDevJohnson/the-lobby/issues/103)) and moves a game there when the league has moved it ([the-lobby#105](https://github.com/CraigDevJohnson/the-lobby/issues/105)). The site tells a moved game by two things in the calendar text, which it keeps as written and compares on the next day: the event's start, `DTSTART;TZID=America/Denver:20261121T191500`, and the first line of its description, the field. A change to the form of either would read as every game moving, so a test holds both.
+The site runs the daily iCloud and Google Calendar updates separately. Each run sends one `POST /feeds` request for each Member who has Remembered teams and turned on that update ([the-lobby#420](https://github.com/CraigDevJohnson/the-lobby/issues/420)). Only the Google run sets `"google_events": true`. The site [adds new games](https://github.com/CraigDevJohnson/the-lobby/issues/103) that start at or after the run begins and includes every end-of-Session notice. It also [updates a game the league moved](https://github.com/CraigDevJohnson/the-lobby/issues/105), even if the new start is before the run.
+
+The site detects a move by comparing the start (`DTSTART;TZID=America/Denver:20261121T191500`) and the field (the first line of the description) with the values it saved. A change to either format would look like every game had moved, so a test checks both.
 
 ## Google Calendar events
 
